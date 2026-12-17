@@ -48,6 +48,41 @@ CREATE TABLE IF NOT EXISTS friendships (
     UNIQUE (user_id, friend_id)
 );
 
+-- Equal split calculation engine: deterministic allocation of a total expense
+-- across participants, respecting asset decimal precision. Remainder units
+-- (total % participant_count) are distributed one unit each to the first
+-- participants in stable order so the sum of allocations always equals total.
+CREATE OR REPLACE FUNCTION equal_split_allocations(
+    p_total BIGINT,
+    p_participant_count INTEGER
+)
+RETURNS TABLE (participant_index INTEGER, allocation BIGINT)
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_base BIGINT;
+    v_remainder BIGINT;
+BEGIN
+    IF p_participant_count IS NULL OR p_participant_count <= 0 THEN
+        RAISE EXCEPTION 'participant_count must be greater than zero';
+    END IF;
+
+    IF p_total IS NULL OR p_total < 0 THEN
+        RAISE EXCEPTION 'total must be non-negative';
+    END IF;
+
+    v_base := p_total / p_participant_count;
+    v_remainder := p_total % p_participant_count;
+
+    RETURN QUERY
+    SELECT
+        gs.idx::INTEGER AS participant_index,
+        (v_base + CASE WHEN gs.idx <= v_remainder THEN 1 ELSE 0 END)::BIGINT AS allocation
+    FROM generate_series(1, p_participant_count) AS gs(idx);
+END;
+$$;
+
 -- Indexes
 CREATE INDEX IF NOT EXISTS idx_payments_visibility ON payments(visibility);
 CREATE INDEX IF NOT EXISTS idx_payments_created_at ON payments(created_at DESC);
