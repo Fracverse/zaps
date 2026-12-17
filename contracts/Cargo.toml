@@ -9,6 +9,7 @@ members = [
     "contracts/yield_vault",
     "contracts/circles",
     "contracts/split_registry",
+    "contracts/split_manager",
 ]
 
 [profile.release]
