@@ -1,0 +1,467 @@
+/**
+ * Create Split Payment Screen  (#1280)
+ *
+ * Collects title, description, total amount, asset, category, deadline,
+ * participants, and splitting method.  Validates all required fields
+ * before submitting.  On success navigates to the new split's detail screen.
+ */
+
+import React, { useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
+import { COLORS } from "../../src/constants/colors";
+import {
+  createSplitPayment,
+  type SplitMethod,
+} from "../../src/services/splitService";
+import CustomSplitAllocator from "../../src/components/CustomSplitAllocator";
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+
+const SUPPORTED_ASSETS = ["NGNT", "USDC", "USDT", "XLM"];
+const CATEGORIES = [
+  "Food & Dining",
+  "Travel",
+  "Entertainment",
+  "Utilities",
+  "Rent",
+  "Other",
+];
+const SPLIT_METHODS: { label: string; value: SplitMethod }[] = [
+  { label: "Equal", value: "equal" },
+  { label: "Custom", value: "custom" },
+  { label: "Itemized", value: "itemized" },
+];
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function FieldLabel({ text, required }: { text: string; required?: boolean }) {
+  return (
+    <Text style={styles.label}>
+      {text}
+      {required && <Text style={{ color: "#C62828" }}> *</Text>}
+    </Text>
+  );
+}
+
+function ChipRow<T extends string>({
+  options,
+  selected,
+  onSelect,
+}: {
+  options: T[];
+  selected: T;
+  onSelect: (v: T) => void;
+}) {
+  return (
+    <View style={styles.chipRow}>
+      {options.map((opt) => (
+        <TouchableOpacity
+          key={opt}
+          style={[styles.chip, selected === opt && styles.chipActive]}
+          onPress={() => onSelect(opt)}
+        >
+          <Text
+            style={[
+              styles.chipText,
+              selected === opt && styles.chipTextActive,
+            ]}
+          >
+            {opt}
+          </Text>
+        </TouchableOpacity>
+      ))}
+    </View>
+  );
+}
+
+// ── Screen ────────────────────────────────────────────────────────────────────
+
+export default function CreateSplitScreen() {
+  const router = useRouter();
+
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [totalAmount, setTotalAmount] = useState("");
+  const [asset, setAsset] = useState<string>(SUPPORTED_ASSETS[0]);
+  const [category, setCategory] = useState<string>(CATEGORIES[0]);
+  const [deadline, setDeadline] = useState("");
+  const [splitMethod, setSplitMethod] = useState<SplitMethod>("equal");
+  const [participantInput, setParticipantInput] = useState("");
+  const [participants, setParticipants] = useState<
+    Array<{ address: string; amount?: number }>
+  >([]);
+  const [allocations, setAllocations] = useState<
+    Record<string, number>
+  >({});
+  const [submitting, setSubmitting] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+
+  // ── Participant management ──────────────────────────────────────────────────
+
+  function addParticipant() {
+    const addr = participantInput.trim();
+    if (!addr) return;
+    if (participants.find((p) => p.address === addr)) {
+      setErrors((e) => ({ ...e, participant: "Already added." }));
+      return;
+    }
+    setParticipants((prev) => [...prev, { address: addr }]);
+    setParticipantInput("");
+    setErrors((e) => ({ ...e, participant: "" }));
+  }
+
+  function removeParticipant(addr: string) {
+    setParticipants((prev) => prev.filter((p) => p.address !== addr));
+    setAllocations((prev) => {
+      const next = { ...prev };
+      delete next[addr];
+      return next;
+    });
+  }
+
+  // ── Validation ──────────────────────────────────────────────────────────────
+
+  function validate(): boolean {
+    const errs: Record<string, string> = {};
+    if (!title.trim()) errs.title = "Title is required.";
+    const amt = parseFloat(totalAmount);
+    if (!totalAmount || isNaN(amt) || amt <= 0)
+      errs.totalAmount = "Amount must be greater than zero.";
+    if (participants.length === 0)
+      errs.participants = "Add at least one participant.";
+    if (splitMethod === "custom") {
+      const total = Object.values(allocations).reduce((s, v) => s + v, 0);
+      if (Math.round(total * 100) !== Math.round(amt * 100))
+        errs.allocations = "Allocations must sum to the total amount.";
+    }
+    setErrors(errs);
+    return Object.keys(errs).length === 0;
+  }
+
+  // ── Submit ──────────────────────────────────────────────────────────────────
+
+  async function handleSubmit() {
+    if (!validate()) return;
+    setSubmitting(true);
+    try {
+      const amt = parseFloat(totalAmount);
+      const payload = {
+        title: title.trim(),
+        description: description.trim(),
+        total_amount: amt,
+        asset,
+        category,
+        deadline: deadline.trim() || null,
+        split_method: splitMethod,
+        participants:
+          splitMethod === "custom"
+            ? participants.map((p) => ({
+                address: p.address,
+                amount: allocations[p.address] ?? 0,
+              }))
+            : participants,
+      };
+      const created = await createSplitPayment(payload);
+      router.replace(`/splits/${created.id}`);
+    } catch {
+      Alert.alert("Error", "Could not create the split payment. Try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  // ── Render ──────────────────────────────────────────────────────────────────
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.topBar}>
+        <TouchableOpacity onPress={() => router.back()}>
+          <Ionicons name="arrow-back" size={24} color={COLORS.primary} />
+        </TouchableOpacity>
+        <Text style={styles.heading}>New Split Payment</Text>
+        <View style={{ width: 24 }} />
+      </View>
+
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      >
+        <ScrollView
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* Title */}
+          <FieldLabel text="Title" required />
+          <TextInput
+            style={[styles.input, errors.title && styles.inputError]}
+            value={title}
+            onChangeText={setTitle}
+            placeholder="e.g. Team dinner"
+            placeholderTextColor="#bbb"
+          />
+          {errors.title ? (
+            <Text style={styles.errorText}>{errors.title}</Text>
+          ) : null}
+
+          {/* Description */}
+          <FieldLabel text="Description" />
+          <TextInput
+            style={[styles.input, { height: 72 }]}
+            value={description}
+            onChangeText={setDescription}
+            placeholder="Reason for the expense"
+            placeholderTextColor="#bbb"
+            multiline
+          />
+
+          {/* Total amount */}
+          <FieldLabel text="Total Amount" required />
+          <TextInput
+            style={[styles.input, errors.totalAmount && styles.inputError]}
+            value={totalAmount}
+            onChangeText={setTotalAmount}
+            placeholder="0.00"
+            placeholderTextColor="#bbb"
+            keyboardType="decimal-pad"
+          />
+          {errors.totalAmount ? (
+            <Text style={styles.errorText}>{errors.totalAmount}</Text>
+          ) : null}
+
+          {/* Asset */}
+          <FieldLabel text="Asset" required />
+          <ChipRow
+            options={SUPPORTED_ASSETS}
+            selected={asset}
+            onSelect={setAsset}
+          />
+
+          {/* Category */}
+          <FieldLabel text="Category" />
+          <ChipRow
+            options={CATEGORIES}
+            selected={category}
+            onSelect={setCategory}
+          />
+
+          {/* Deadline */}
+          <FieldLabel text="Deadline (YYYY-MM-DD)" />
+          <TextInput
+            style={styles.input}
+            value={deadline}
+            onChangeText={setDeadline}
+            placeholder="2025-12-31"
+            placeholderTextColor="#bbb"
+          />
+
+          {/* Splitting method */}
+          <FieldLabel text="Splitting Method" required />
+          <View style={styles.chipRow}>
+            {SPLIT_METHODS.map(({ label, value }) => (
+              <TouchableOpacity
+                key={value}
+                style={[
+                  styles.chip,
+                  splitMethod === value && styles.chipActive,
+                ]}
+                onPress={() => setSplitMethod(value)}
+              >
+                <Text
+                  style={[
+                    styles.chipText,
+                    splitMethod === value && styles.chipTextActive,
+                  ]}
+                >
+                  {label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* Participants */}
+          <FieldLabel text="Participants" required />
+          <View style={styles.participantRow}>
+            <TextInput
+              style={[styles.input, { flex: 1, marginBottom: 0 }]}
+              value={participantInput}
+              onChangeText={setParticipantInput}
+              placeholder="Stellar address or username"
+              placeholderTextColor="#bbb"
+              autoCapitalize="none"
+            />
+            <TouchableOpacity style={styles.addBtn} onPress={addParticipant}>
+              <Ionicons name="add" size={20} color={COLORS.white} />
+            </TouchableOpacity>
+          </View>
+          {errors.participant ? (
+            <Text style={styles.errorText}>{errors.participant}</Text>
+          ) : null}
+          {errors.participants ? (
+            <Text style={styles.errorText}>{errors.participants}</Text>
+          ) : null}
+
+          {participants.map((p) => (
+            <View key={p.address} style={styles.participantChip}>
+              <Text style={styles.participantAddr} numberOfLines={1}>
+                {p.address}
+              </Text>
+              <TouchableOpacity onPress={() => removeParticipant(p.address)}>
+                <Ionicons name="close-circle" size={18} color="#999" />
+              </TouchableOpacity>
+            </View>
+          ))}
+
+          {/* Custom allocation editor */}
+          {splitMethod === "custom" && participants.length > 0 && (
+            <>
+              <FieldLabel text="Custom Allocations" required />
+              {errors.allocations ? (
+                <Text style={styles.errorText}>{errors.allocations}</Text>
+              ) : null}
+              <CustomSplitAllocator
+                participants={participants.map((p) => p.address)}
+                totalAmount={parseFloat(totalAmount) || 0}
+                allocations={allocations}
+                onChange={setAllocations}
+              />
+            </>
+          )}
+
+          {/* Submit */}
+          <TouchableOpacity
+            style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
+            onPress={handleSubmit}
+            disabled={submitting}
+          >
+            {submitting ? (
+              <ActivityIndicator color={COLORS.white} />
+            ) : (
+              <Text style={styles.submitText}>Create Split</Text>
+            )}
+          </TouchableOpacity>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+// ── Styles ────────────────────────────────────────────────────────────────────
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: "#F9F9F9" },
+  topBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: COLORS.white,
+    borderBottomWidth: 1,
+    borderBottomColor: "#F0F0F0",
+  },
+  heading: {
+    fontSize: 18,
+    fontFamily: "Outfit_600SemiBold",
+    color: COLORS.primary,
+  },
+  scroll: { padding: 16, paddingBottom: 48 },
+  label: {
+    fontSize: 13,
+    fontFamily: "Outfit_500Medium",
+    color: COLORS.primary,
+    marginBottom: 6,
+    marginTop: 16,
+  },
+  input: {
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: "#E5E5E5",
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 14,
+    fontFamily: "Outfit_400Regular",
+    color: COLORS.primary,
+    marginBottom: 2,
+  },
+  inputError: { borderColor: "#C62828" },
+  errorText: {
+    fontSize: 12,
+    color: "#C62828",
+    fontFamily: "Outfit_400Regular",
+    marginBottom: 4,
+  },
+  chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 4 },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: "#ddd",
+    backgroundColor: COLORS.white,
+  },
+  chipActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  chipText: {
+    fontSize: 13,
+    fontFamily: "Outfit_400Regular",
+    color: "#555",
+  },
+  chipTextActive: { color: COLORS.white, fontFamily: "Outfit_500Medium" },
+  participantRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 4,
+  },
+  addBtn: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 10,
+    padding: 10,
+  },
+  participantChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#EEF7EE",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginTop: 6,
+  },
+  participantAddr: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: "Outfit_400Regular",
+    color: COLORS.primary,
+    marginRight: 8,
+  },
+  submitBtn: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: "center",
+    marginTop: 28,
+  },
+  submitText: {
+    color: COLORS.white,
+    fontSize: 16,
+    fontFamily: "Outfit_600SemiBold",
+  },
+});

@@ -1,0 +1,118 @@
+/**
+ * splitService.ts
+ *
+ * API client for the Zaps Split Payments feature.
+ * Covers issues #1279, #1280, and #1282.
+ */
+
+import { getSessionToken } from "./api";
+import { fetchWithRetry } from "../utils/retry";
+
+const API_BASE = process.env.EXPO_PUBLIC_API_URL ?? "https://api.zaps.app";
+
+async function authHeaders(): Promise<Record<string, string>> {
+  const token = await getSessionToken();
+  return {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export type SplitStatus = "active" | "completed" | "pending" | "cancelled";
+export type SplitMethod = "equal" | "custom" | "itemized";
+
+export interface SplitParticipant {
+  address: string;
+  username: string;
+  amount: number;
+  paid: boolean;
+}
+
+export interface SplitPayment {
+  id: string;
+  title: string;
+  description: string;
+  total_amount: number;
+  asset: string;
+  category: string;
+  deadline: string | null;
+  status: SplitStatus;
+  split_method: SplitMethod;
+  creator_address: string;
+  creator_username: string;
+  participants: SplitParticipant[];
+  amount_paid: number;
+  remaining_balance: number;
+  created_at: string;
+}
+
+export interface CreateSplitPayload {
+  title: string;
+  description: string;
+  total_amount: number;
+  asset: string;
+  category: string;
+  deadline: string | null;
+  split_method: SplitMethod;
+  participants: Array<{ address: string; amount?: number }>;
+}
+
+// ── Dashboard queries ─────────────────────────────────────────────────────────
+
+/** Fetch all split payments visible to the authenticated user. */
+export async function fetchSplitDashboard(): Promise<{
+  active: SplitPayment[];
+  created_by_me: SplitPayment[];
+  received: SplitPayment[];
+  completed: SplitPayment[];
+  pending_contributions: SplitPayment[];
+}> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/dashboard`, {
+    headers,
+  });
+  return res.json();
+}
+
+/** Fetch a single split payment by ID. */
+export async function fetchSplitById(id: string): Promise<SplitPayment> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${id}`, { headers });
+  return res.json();
+}
+
+// ── Create ────────────────────────────────────────────────────────────────────
+
+/** Create a new split payment.  Returns the created record. */
+export async function createSplitPayment(
+  payload: CreateSplitPayload
+): Promise<SplitPayment> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+// ── Custom-amount allocation ──────────────────────────────────────────────────
+
+/** Persist updated per-participant amounts for a custom split. */
+export async function updateCustomAllocations(
+  splitId: string,
+  allocations: Array<{ address: string; amount: number }>
+): Promise<SplitPayment> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(
+    `${API_BASE}/api/splits/${splitId}/allocations`,
+    {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ allocations }),
+    }
+  );
+  return res.json();
+}
