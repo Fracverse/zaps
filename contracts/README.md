@@ -12,6 +12,7 @@ This workspace contains the following Soroban smart contracts:
 - **`allbridge_receiver`**: Interacts with the Allbridge relayer to receive cross-chain token deposits and fund user wallets from other blockchains (Solana, EVM, etc.).
 - **`circle`**: Pools member contributions, enforces governed payouts, and tracks balances by supported token contract.
 - **`circle_factory`**: Provides an authorized entry point for creating circles and querying their factory registrations.
+- **`split_manager`**: Registers split payments, validates their configuration, and records each participant's allocation. It never holds funds; see `docs/SPLIT_PAYMENTS_ARCHITECTURE.md`.
 
 ## Circle asset support
 

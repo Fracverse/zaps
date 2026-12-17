@@ -6,7 +6,7 @@
  * before submitting.  On success navigates to the new split's detail screen.
  */
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -28,6 +28,8 @@ import {
   type SplitMethod,
 } from "../../src/services/splitService";
 import CustomSplitAllocator from "../../src/components/CustomSplitAllocator";
+import EqualSplitReview from "../../src/components/EqualSplitReview";
+import { parseAmountToCents, splitEqually } from "../../src/utils/billSplit";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -110,6 +112,13 @@ export default function CreateSplitScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  // Derived, so shares follow every change to the total or participants.
+  const totalCents = parseAmountToCents(totalAmount) ?? 0;
+  const equalShares = useMemo(
+    () => splitEqually(totalCents, participants.map((p) => p.address)),
+    [totalCents, participants]
+  );
+
   // ── Participant management ──────────────────────────────────────────────────
 
   function addParticipant() {
@@ -138,14 +147,16 @@ export default function CreateSplitScreen() {
   function validate(): boolean {
     const errs: Record<string, string> = {};
     if (!title.trim()) errs.title = "Title is required.";
-    const amt = parseFloat(totalAmount);
-    if (!totalAmount || isNaN(amt) || amt <= 0)
-      errs.totalAmount = "Amount must be greater than zero.";
+    if (totalCents <= 0)
+      errs.totalAmount =
+        "Enter an amount greater than zero, with up to 2 decimals.";
+    else if (splitMethod === "equal" && totalCents < participants.length)
+      errs.totalAmount = "Amount is too small to split between everyone.";
     if (participants.length === 0)
       errs.participants = "Add at least one participant.";
     if (splitMethod === "custom") {
       const total = Object.values(allocations).reduce((s, v) => s + v, 0);
-      if (Math.round(total * 100) !== Math.round(amt * 100))
+      if (Math.round(total * 100) !== totalCents)
         errs.allocations = "Allocations must sum to the total amount.";
     }
     setErrors(errs);
@@ -158,11 +169,10 @@ export default function CreateSplitScreen() {
     if (!validate()) return;
     setSubmitting(true);
     try {
-      const amt = parseFloat(totalAmount);
       const payload = {
         title: title.trim(),
         description: description.trim(),
-        total_amount: amt,
+        total_amount: totalCents / 100,
         asset,
         category,
         deadline: deadline.trim() || null,
@@ -172,6 +182,11 @@ export default function CreateSplitScreen() {
             ? participants.map((p) => ({
                 address: p.address,
                 amount: allocations[p.address] ?? 0,
+              }))
+            : splitMethod === "equal"
+            ? participants.map((p) => ({
+                address: p.address,
+                amount: equalShares[p.address] / 100,
               }))
             : participants,
       };
@@ -334,12 +349,27 @@ export default function CreateSplitScreen() {
               ) : null}
               <CustomSplitAllocator
                 participants={participants.map((p) => p.address)}
-                totalAmount={parseFloat(totalAmount) || 0}
+                totalAmount={totalCents / 100}
                 allocations={allocations}
                 onChange={setAllocations}
               />
             </>
           )}
+
+          {/* Equal split review */}
+          {splitMethod === "equal" &&
+            participants.length > 0 &&
+            totalCents > 0 && (
+              <>
+                <FieldLabel text="Review Shares" />
+                <EqualSplitReview
+                  participants={participants.map((p) => p.address)}
+                  shares={equalShares}
+                  totalCents={totalCents}
+                  asset={asset}
+                />
+              </>
+            )}
 
           {/* Submit */}
           <TouchableOpacity

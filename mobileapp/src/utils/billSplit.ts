@@ -38,6 +38,36 @@ function allocate(cents: number, ids: string[], weights: number[]): Record<strin
   return out;
 }
 
+/**
+ * Parses a typed amount such as "50000", "50,000" or "12.50" into cents.
+ * Returns null for anything else, including more than two decimals.
+ */
+export function parseAmountToCents(text: string): number | null {
+  const value = text.trim();
+  if (!/^(\d+|\d{1,3}(,\d{3})+)?(\.\d{0,2})?$/.test(value) || !/\d/.test(value)) {
+    return null;
+  }
+  const cents = toCents(Number(value.replace(/,/g, "")));
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+/** Formats cents for display with two decimals. */
+export function formatCents(cents: number): string {
+  return (cents / 100).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+/**
+ * Divides a bill equally. Leftover cents go one each to the earliest
+ * participants, so the shares always add up to exactly `totalCents`. The
+ * split_manager contract uses the same rule.
+ */
+export function splitEqually(totalCents: number, participantIds: string[]): Record<string, number> {
+  return allocate(totalCents, participantIds, participantIds.map(() => 1));
+}
+
 export interface SplitResult {
   /** Per-participant share in cents, including adjustments. */
   shares: Record<string, number>;
