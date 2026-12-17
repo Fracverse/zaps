@@ -20,6 +20,11 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { COLORS } from "../../src/constants/colors";
 import { fetchSplitById, type SplitPayment } from "../../src/services/splitService";
+import {
+  contributionPaymentStatus,
+  outstandingContribution,
+  participantPaidAmount,
+} from "../../src/utils/splitContribution";
 
 const fmt = (amount: number, asset: string) => `${amount.toLocaleString()} ${asset}`;
 
@@ -95,17 +100,47 @@ export default function SplitDetails() {
             </View>
 
             <Text style={styles.section}>Contributions</Text>
-            {split.participants.map((p) => (
-              <View key={p.address} style={styles.row}>
-                <Text style={styles.value}>{p.username || p.address}</Text>
-                <Text style={[styles.value, { color: p.paid ? "#2E7D32" : "#E65100" }]}>
-                  {fmt(p.amount, split.asset)} · {p.paid ? "Paid" : "Pending"}
-                </Text>
-              </View>
-            ))}
+            {split.participants.map((p) => {
+              const paid = participantPaidAmount(p);
+              const outstanding = outstandingContribution(p);
+              const status = contributionPaymentStatus(p);
+              return (
+                <View key={p.address} style={styles.participantCard}>
+                  <View style={styles.row}>
+                    <Text style={styles.value}>{p.username || p.address}</Text>
+                    <Text
+                      style={[
+                        styles.value,
+                        {
+                          color:
+                            status === "paid"
+                              ? "#2E7D32"
+                              : status === "partial"
+                                ? "#1565C0"
+                                : "#E65100",
+                        },
+                      ]}
+                    >
+                      {status.charAt(0).toUpperCase() + status.slice(1)}
+                    </Text>
+                  </View>
+                  <Row label="Assigned" value={fmt(p.amount, split.asset)} />
+                  <Row label="Paid" value={fmt(paid, split.asset)} />
+                  <Row label="Outstanding" value={fmt(outstanding, split.asset)} />
+                </View>
+              );
+            })}
 
             {canPay && (
-              <TouchableOpacity style={styles.payBtn} onPress={() => router.push("/transfer")}>
+              <TouchableOpacity
+                style={styles.payBtn}
+                onPress={() =>
+                  router.push({
+                    pathname: "/splits/pay",
+                    params: { id: split.id },
+                  })
+                }
+              >
                 <Text style={styles.payText}>Pay my share</Text>
               </TouchableOpacity>
             )}
@@ -124,6 +159,12 @@ const styles = StyleSheet.create({
   sub: { fontSize: 14, color: "#666" },
   card: { backgroundColor: COLORS.gray, borderRadius: 12, padding: 16, marginTop: 12, gap: 8 },
   row: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 4 },
+  participantCard: {
+    backgroundColor: COLORS.gray,
+    borderRadius: 10,
+    padding: 12,
+    marginTop: 8,
+  },
   label: { fontSize: 14, color: "#666" },
   value: { fontSize: 14, fontWeight: "600", color: COLORS.darkGray },
   section: { fontSize: 16, fontWeight: "700", color: COLORS.primary, marginTop: 16 },

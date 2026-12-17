@@ -28,6 +28,10 @@ export interface SplitParticipant {
   username: string;
   amount: number;
   paid: boolean;
+  amount_paid?: number;
+  outstanding_amount?: number;
+  payment_status?: "paid" | "partial" | "unpaid";
+  is_current_user?: boolean;
 }
 
 export interface SplitPayment {
@@ -46,6 +50,10 @@ export interface SplitPayment {
   amount_paid: number;
   remaining_balance: number;
   created_at: string;
+  allow_partial_payments?: boolean;
+  transaction_fee?: number;
+  supported_assets?: string[];
+  wallet_balance?: number;
 }
 
 export interface CreateSplitPayload {
@@ -56,7 +64,7 @@ export interface CreateSplitPayload {
   category: string;
   deadline: string | null;
   split_method: SplitMethod;
-  participants: Array<{ address: string; amount?: number }>;
+  participants: { address: string; amount?: number }[];
 }
 
 // ── Dashboard queries ─────────────────────────────────────────────────────────
@@ -103,7 +111,7 @@ export async function createSplitPayment(
 /** Persist updated per-participant amounts for a custom split. */
 export async function updateCustomAllocations(
   splitId: string,
-  allocations: Array<{ address: string; amount: number }>
+  allocations: { address: string; amount: number }[]
 ): Promise<SplitPayment> {
   const headers = await authHeaders();
   const res = await fetchWithRetry(
@@ -112,6 +120,30 @@ export async function updateCustomAllocations(
       method: "PATCH",
       headers,
       body: JSON.stringify({ allocations }),
+    }
+  );
+  return res.json();
+}
+
+export interface SplitContributionPayload {
+  amount: number;
+  asset: string;
+  idempotency_key: string;
+  destination_address?: string;
+  network_fee?: number;
+}
+
+export async function submitSplitContribution(
+  splitId: string,
+  payload: SplitContributionPayload
+): Promise<{ status: string; amount_paid: number; remaining_balance: number }> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(
+    `${API_BASE}/api/splits/${splitId}/contributions`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
     }
   );
   return res.json();
