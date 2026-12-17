@@ -1,0 +1,19 @@
+CREATE TABLE split_participants (
+    split_id   TEXT        NOT NULL,
+    user_id    TEXT        NOT NULL,
+    added_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (split_id, user_id)
+);
+
+-- Append-only history of membership changes
+CREATE TABLE split_participant_events (
+    id         BIGSERIAL   PRIMARY KEY,
+    split_id   TEXT        NOT NULL,
+    user_id    TEXT        NOT NULL,
+    actor_id   TEXT        NOT NULL,
+    action     TEXT        NOT NULL CHECK (action IN ('added', 'removed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX split_participant_events_split_idx
+    ON split_participant_events (split_id, id);
