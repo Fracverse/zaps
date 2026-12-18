@@ -17,6 +17,69 @@ interface PaymentConfirmProps {
   visible: boolean;
 }
 
+import React from 'react';
+import './ExpenseProgress.css';
+
+export interface ExpenseProgressProps {
+  /** Amount paid so far, in the same unit as `total` (use minor units or a consistent decimal). */
+  paid: number;
+  /** Total amount of the shared expense. */
+  total: number;
+  /** Optional currency/asset label, e.g. "USDC" or "XLM". */
+  unit?: string;
+  /** Optional per-participant breakdown; shown as segments when provided. */
+  contributions?: { id: string; label: string; amount: number }[];
+}
+
+const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), max);
+
+export function ExpenseProgress({ paid, total, unit = '', contributions }: ExpenseProgressProps) {
+  const safeTotal = total > 0 ? total : 0;
+  const safePaid = clamp(paid, 0, safeTotal || Infinity);
+  const percent = safeTotal === 0 ? 0 : Math.round((safePaid / safeTotal) * 100);
+  const remaining = Math.max(safeTotal - safePaid, 0);
+  const isComplete = safeTotal > 0 && safePaid >= safeTotal;
+
+  return (
+    <div className="expense-progress">
+      <div className="expense-progress__header">
+        <span className="expense-progress__percent">{percent}% paid</span>
+        <span className="expense-progress__status">
+          {isComplete ? 'Fully paid' : `${remaining} ${unit} remaining`}
+        </span>
+      </div>
+
+      <div
+        className={`expense-progress__track${isComplete ? ' is-complete' : ''}`}
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+        aria-label={`Expense ${percent}% paid`}
+      >
+        {contributions && safeTotal > 0 ? (
+          contributions.map((c, i) => (
+            <div
+              key={c.id}
+              className={`expense-progress__segment seg-${i % 5}`}
+              style={{ width: `${clamp((c.amount / safeTotal) * 100, 0, 100)}%` }}
+              title={`${c.label}: ${c.amount} ${unit}`}
+            />
+          ))
+        ) : (
+          <div className="expense-progress__fill" style={{ width: `${percent}%` }} />
+        )}
+      </div>
+
+      <div className="expense-progress__footer">
+        {safePaid} / {safeTotal} {unit}
+      </div>
+    </div>
+  );
+}
+
+export default ExpenseProgress;
+
 export default function PaymentConfirm({
   amount,
   recipient,
