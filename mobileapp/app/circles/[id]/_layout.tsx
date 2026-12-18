@@ -28,6 +28,24 @@ export default function CircleLayout() {
           presentation: "modal",
         }}
       />
+      <Stack.Screen
+        name="rules"
+        options={{
+          title: "Contribution Rules",
+        }}
+      />
+      <Stack.Screen
+        name="settings"
+        options={{
+          title: "Circle Settings",
+        }}
+      />
+      <Stack.Screen
+        name="admin"
+        options={{
+          title: "Admin Controls",
+        }}
+      />
     </Stack>
   );
 }
