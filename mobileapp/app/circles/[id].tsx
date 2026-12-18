@@ -299,6 +299,53 @@ function CirclePreviewScreen() {
           </View>
         ) : null}
 
+        {/* Circle Action Buttons */}
+        {circle.is_member && (
+          <View style={styles.actionButtonsContainer}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="View circle activity"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/activity`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="list-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Activity</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Contribute to circle"
+              onPress={() =>
+                router.push({
+                  pathname: `/circles/${encodeURIComponent(circleId)}/contribute`,
+                  params: {
+                    name: circle.name,
+                    currency: circle.currency,
+                  },
+                })
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="wallet-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Contribute</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         {circle.is_member ? (
           <View style={styles.memberNotice}>
             <Ionicons name="checkmark-circle" size={20} color="#14804A" />
@@ -622,6 +669,28 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 12,
+  },
+  actionButtonsContainer: {
+    flexDirection: "row",
+    gap: 12,
+    marginBottom: 12,
+  },
+  actionButton: {
+    flex: 1,
+    minHeight: 48,
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 12,
+    backgroundColor: "#E6F5E9",
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  actionButtonText: {
+    color: COLORS.primary,
+    fontFamily: "Outfit_600SemiBold",
+    fontSize: 14,
   },
 });
 

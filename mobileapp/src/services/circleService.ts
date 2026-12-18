@@ -127,3 +127,397 @@ export async function joinCircle(circleId: string): Promise<void> {
     );
   }
 }
+
+import type {
+  CircleActivity,
+  CircleComment,
+  CircleReaction,
+  ActivityPage,
+  ContributionData,
+  ContributionResponse,
+  ReactionType,
+} from "../types/circleActivity";
+
+function isCircleActivity(value: unknown): value is CircleActivity {
+  if (!value || typeof value !== "object") return false;
+  const activity = value as Record<string, unknown>;
+
+  return (
+    typeof activity.id === "string" &&
+    typeof activity.circle_id === "string" &&
+    (activity.activity_type === "MEMBER_JOINED" ||
+      activity.activity_type === "CONTRIBUTION_MADE" ||
+      activity.activity_type === "GOAL_ACHIEVED" ||
+      activity.activity_type === "INFO_UPDATED" ||
+      activity.activity_type === "PAYOUT_COMPLETED" ||
+      activity.activity_type === "MEMBER_POSTED") &&
+    typeof activity.actor_username === "string" &&
+    (activity.actor_avatar_url === null ||
+      typeof activity.actor_avatar_url === "string") &&
+    typeof activity.actor_display_name === "string" &&
+    typeof activity.description === "string" &&
+    typeof activity.details === "object" &&
+    typeof activity.created_at === "string" &&
+    typeof activity.comment_count === "number" &&
+    typeof activity.reaction_count === "number"
+  );
+}
+
+function isActivityPage(value: unknown): value is ActivityPage {
+  if (!value || typeof value !== "object") return false;
+  const page = value as Record<string, unknown>;
+
+  return (
+    Array.isArray(page.activities) &&
+    page.activities.every(isCircleActivity) &&
+    (page.cursor === null || typeof page.cursor === "string") &&
+    typeof page.has_more === "boolean"
+  );
+}
+
+function isCircleComment(value: unknown): value is CircleComment {
+  if (!value || typeof value !== "object") return false;
+  const comment = value as Record<string, unknown>;
+
+  return (
+    typeof comment.id === "string" &&
+    typeof comment.activity_id === "string" &&
+    typeof comment.author_username === "string" &&
+    (comment.author_avatar_url === null ||
+      typeof comment.author_avatar_url === "string") &&
+    typeof comment.author_display_name === "string" &&
+    typeof comment.content === "string" &&
+    typeof comment.created_at === "string" &&
+    (comment.updated_at === null || typeof comment.updated_at === "string") &&
+    typeof comment.can_edit === "boolean" &&
+    typeof comment.can_delete === "boolean" &&
+    typeof comment.reaction_count === "number"
+  );
+}
+
+function isCircleReaction(value: unknown): value is CircleReaction {
+  if (!value || typeof value !== "object") return false;
+  const reaction = value as Record<string, unknown>;
+
+  return (
+    typeof reaction.id === "string" &&
+    typeof reaction.target_id === "string" &&
+    (reaction.target_type === "ACTIVITY" || reaction.target_type === "COMMENT") &&
+    typeof reaction.user_username === "string" &&
+    (reaction.user_avatar_url === null ||
+      typeof reaction.user_avatar_url === "string") &&
+    typeof reaction.user_display_name === "string" &&
+    (reaction.reaction_type === "LIKE" ||
+      reaction.reaction_type === "LOVE" ||
+      reaction.reaction_type === "CELEBRATE" ||
+      reaction.reaction_type === "SUPPORT" ||
+      reaction.reaction_type === "THANK_YOU") &&
+    typeof reaction.created_at === "string"
+  );
+}
+
+// Activity Feed Endpoints
+export async function fetchCircleActivity(
+  circleId: string,
+  cursor: string | null = null,
+  limit: number = 20
+): Promise<ActivityPage> {
+  const params = new URLSearchParams();
+  if (cursor) params.append("cursor", cursor);
+  params.append("limit", limit.toString());
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/activity?${params.toString()}`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+  if (!isActivityPage(data)) {
+    throw new CircleServiceError(
+      "The server returned incomplete activity data."
+    );
+  }
+  return data;
+}
+
+// Comments Endpoints
+export async function fetchActivityComments(
+  activityId: string,
+  limit: number = 50
+): Promise<CircleComment[]> {
+  const params = new URLSearchParams({ limit: limit.toString() });
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/activity/${encodeURIComponent(activityId)}/comments?${params.toString()}`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+  if (!Array.isArray(data) || !data.every(isCircleComment)) {
+    throw new CircleServiceError("The server returned incomplete comment data.");
+  }
+  return data;
+}
+
+export async function addCircleComment(
+  activityId: string,
+  content: string
+): Promise<CircleComment> {
+  if (!content || content.trim().length === 0) {
+    throw new CircleServiceError("Comment cannot be empty.");
+  }
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/activity/${encodeURIComponent(activityId)}/comments`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: content.trim() }),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+  if (!isCircleComment(data)) {
+    throw new CircleServiceError(
+      "The server returned incomplete comment data."
+    );
+  }
+  return data;
+}
+
+export async function updateCircleComment(
+  commentId: string,
+  content: string
+): Promise<CircleComment> {
+  if (!content || content.trim().length === 0) {
+    throw new CircleServiceError("Comment cannot be empty.");
+  }
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: content.trim() }),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+  if (!isCircleComment(data)) {
+    throw new CircleServiceError(
+      "The server returned incomplete comment data."
+    );
+  }
+  return data;
+}
+
+export async function deleteCircleComment(commentId: string): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/comments/${encodeURIComponent(commentId)}`,
+    { method: "DELETE" }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+}
+
+// Reactions Endpoints
+export async function getReactionsForTarget(
+  targetId: string,
+  targetType: "ACTIVITY" | "COMMENT"
+): Promise<CircleReaction[]> {
+  const params = new URLSearchParams({ target_type: targetType });
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/reactions/${encodeURIComponent(targetId)}?${params.toString()}`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+  if (!Array.isArray(data) || !data.every(isCircleReaction)) {
+    throw new CircleServiceError("The server returned incomplete reaction data.");
+  }
+  return data;
+}
+
+export async function addReaction(
+  targetId: string,
+  targetType: "ACTIVITY" | "COMMENT",
+  reactionType: ReactionType
+): Promise<CircleReaction> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/reactions`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target_id: targetId,
+        target_type: targetType,
+        reaction_type: reactionType,
+      }),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+  if (!isCircleReaction(data)) {
+    throw new CircleServiceError(
+      "The server returned incomplete reaction data."
+    );
+  }
+  return data;
+}
+
+export async function removeReaction(reactionId: string): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/reactions/${encodeURIComponent(reactionId)}`,
+    { method: "DELETE" }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+}
+
+// Contribution Endpoints
+export async function getContributionRequirements(
+  circleId: string
+): Promise<ContributionData> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/contribution-requirements`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+  if (
+    !data ||
+    typeof data !== "object" ||
+    !("amount" in data) ||
+    !("asset" in data) ||
+    !("wallet_balance" in data)
+  ) {
+    throw new CircleServiceError(
+      "The server returned incomplete contribution data."
+    );
+  }
+  return data as ContributionData;
+}
+
+export async function submitContribution(
+  circleId: string,
+  amount: string,
+  asset: string
+): Promise<ContributionResponse> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/contribute`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        amount,
+        asset,
+      }),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+  if (
+    !data ||
+    typeof data !== "object" ||
+    !("transaction_hash" in data) ||
+    !("status" in data)
+  ) {
+    throw new CircleServiceError(
+      "The server did not confirm the contribution."
+    );
+  }
+  return data as ContributionResponse;
+}
