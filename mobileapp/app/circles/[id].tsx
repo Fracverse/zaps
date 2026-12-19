@@ -186,7 +186,18 @@ function CirclePreviewScreen() {
           <Ionicons name="arrow-back" size={22} color={COLORS.primary} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Circle details</Text>
-        <View style={styles.headerSpacer} />
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Open circle notifications"
+          onPress={() => router.push("/circles/notifications")}
+          style={styles.headerActionButton}
+        >
+          <Ionicons
+            name="notifications-outline"
+            size={22}
+            color={COLORS.primary}
+          />
+        </TouchableOpacity>
       </View>
 
       <ScrollView
@@ -349,8 +360,64 @@ function CirclePreviewScreen() {
               <Text style={styles.actionButtonText}>Rules</Text>
             </TouchableOpacity>
 
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Request circle payout"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/payout-request`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="arrow-up-circle-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Request Payout</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="View circle payout history"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/payout-history`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="receipt-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Payouts</Text>
+            </TouchableOpacity>
+
             {circle.role === "ADMIN" && (
               <>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Manage membership requests"
+                  onPress={() =>
+                    router.push(
+                      `/circles/${encodeURIComponent(circleId)}/membership-requests`
+                    )
+                  }
+                  style={styles.actionButton}
+                >
+                  <Ionicons
+                    name="person-add-outline"
+                    size={20}
+                    color={COLORS.primary}
+                    accessibilityHidden={true}
+                  />
+                  <Text style={styles.actionButtonText}>Requests</Text>
+                </TouchableOpacity>
                 <TouchableOpacity
                   accessibilityRole="button"
                   accessibilityLabel="Circle settings"
@@ -401,11 +468,51 @@ function CirclePreviewScreen() {
             </Text>
           </View>
         ) : circle.visibility === "PUBLIC" && circle.can_join ? (
+          <View style={styles.joinActionGroup}>
+            <Button
+              title="Join Circle"
+              onPress={() => void handleJoin()}
+              loading={joining}
+              accessibilityHint="Join this public circle"
+            />
+            {circle.requires_approval ? (
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Request circle membership"
+                onPress={() =>
+                  router.push(
+                    `/circles/${encodeURIComponent(circleId)}/membership-requests`
+                  )
+                }
+                style={styles.requestMembershipButton}
+              >
+                <Ionicons
+                  name="person-add-outline"
+                  size={18}
+                  color={COLORS.primary}
+                />
+                <Text style={styles.requestMembershipText}>
+                  {circle.membership_request_status
+                    ? `Membership Request (${circle.membership_request_status})`
+                    : "Request Membership"}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : circle.requires_approval ||
+          circle.membership_request_status != null ? (
           <Button
-            title="Join Circle"
-            onPress={() => void handleJoin()}
-            loading={joining}
-            accessibilityHint="Join this public circle"
+            title={
+              circle.membership_request_status
+                ? `View Request Status (${circle.membership_request_status})`
+                : "Request Membership"
+            }
+            onPress={() =>
+              router.push(
+                `/circles/${encodeURIComponent(circleId)}/membership-requests`
+              )
+            }
+            accessibilityHint="Open circle membership request status"
           />
         ) : circle.visibility === "PRIVATE" ? (
           <View style={styles.unavailableNotice}>
@@ -582,6 +689,12 @@ const styles = StyleSheet.create({
   },
   headerSpacer: {
     width: 44,
+  },
+  headerActionButton: {
+    width: 44,
+    height: 44,
+    justifyContent: "center",
+    alignItems: "flex-end",
   },
   content: {
     paddingHorizontal: 20,
@@ -779,12 +892,15 @@ const styles = StyleSheet.create({
   },
   actionButtonsContainer: {
     flexDirection: "row",
-    gap: 12,
+    flexWrap: "wrap",
+    gap: 10,
     marginBottom: 12,
   },
   actionButton: {
-    flex: 1,
+    flexGrow: 1,
+    minWidth: "45%",
     minHeight: 48,
+    paddingHorizontal: 10,
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
@@ -793,6 +909,25 @@ const styles = StyleSheet.create({
     backgroundColor: "#E6F5E9",
     borderWidth: 1,
     borderColor: COLORS.primary,
+  },
+  joinActionGroup: {
+    gap: 10,
+  },
+  requestMembershipButton: {
+    minHeight: 46,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    backgroundColor: "#E6F5E9",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  requestMembershipText: {
+    color: COLORS.primary,
+    fontFamily: "Outfit_500Medium",
+    fontSize: 14,
   },
   actionButtonText: {
     color: COLORS.primary,
