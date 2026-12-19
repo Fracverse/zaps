@@ -1,5 +1,11 @@
 import { apiFetch } from "./api";
-import type { CirclePreview } from "../types/circle";
+import type {
+  CircleAdminOverview,
+  CircleAnnouncement,
+  CircleContributionRules,
+  CirclePreview,
+  CircleSettingsUpdate,
+} from "../types/circle";
 
 const API_BASE = process.env.EXPO_PUBLIC_API_URL ?? "https://api.zaps.app";
 
@@ -520,4 +526,160 @@ export async function submitContribution(
     );
   }
   return data as ContributionResponse;
+}
+
+export async function fetchCircleRules(
+  circleId: string
+): Promise<CircleContributionRules> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/rules`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+  const data = (await response.json()) as Partial<CircleContributionRules>;
+  if (!data || typeof data.circle_id !== "string" || typeof data.frequency !== "string") {
+    throw new CircleServiceError("The server returned incomplete circle rules.");
+  }
+  return data as CircleContributionRules;
+}
+
+export async function updateCircleSettings(
+  circleId: string,
+  payload: CircleSettingsUpdate
+): Promise<CirclePreview> {
+  if (!payload.name.trim()) {
+    throw new CircleServiceError("Circle name is required.");
+  }
+  if (!/^\d+$/.test(payload.contribution_amount) || Number(payload.contribution_amount) <= 0) {
+    throw new CircleServiceError("Contribution amount must be a positive whole number.");
+  }
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/settings`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+  return (await response.json()) as CirclePreview;
+}
+
+export async function fetchCircleAdminOverview(
+  circleId: string
+): Promise<CircleAdminOverview> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/admin`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+  return (await response.json()) as CircleAdminOverview;
+}
+
+export async function promoteCircleMember(
+  circleId: string,
+  memberId: string
+): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/members/${encodeURIComponent(memberId)}/promote`,
+    { method: "POST" }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+}
+
+export async function removeCircleMember(
+  circleId: string,
+  memberId: string
+): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/members/${encodeURIComponent(memberId)}`,
+    { method: "DELETE" }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+}
+
+export async function cancelCircleInvitation(
+  circleId: string,
+  invitationId: string
+): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/invitations/${encodeURIComponent(invitationId)}`,
+    { method: "DELETE" }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+}
+
+export async function reviewMembershipRequest(
+  circleId: string,
+  requestId: string,
+  decision: "APPROVE" | "REJECT"
+): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/requests/${encodeURIComponent(requestId)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision }),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+}
+
+export async function postCircleAnnouncement(
+  circleId: string,
+  title: string,
+  body: string
+): Promise<CircleAnnouncement> {
+  if (!title.trim() || !body.trim()) {
+    throw new CircleServiceError("Announcement title and message are required.");
+  }
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/announcements`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: title.trim(), body: body.trim() }),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+  return (await response.json()) as CircleAnnouncement;
 }
