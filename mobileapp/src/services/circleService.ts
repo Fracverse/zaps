@@ -1,10 +1,27 @@
 import { apiFetch } from "./api";
+import {
+  formatStroopsToDecimal,
+  parseDecimalToStroops,
+} from "../utils/circleOperations";
 import type {
   CircleAdminOverview,
   CircleAnnouncement,
   CircleContributionRules,
+  CircleMembershipRequest,
+  CircleMembershipRequestPage,
+  CircleNotification,
+  CircleNotificationPage,
+  CircleNotificationType,
+  CirclePayoutApprovalStatus,
+  CirclePayoutEligibility,
+  CirclePayoutHistoryPage,
+  CirclePayoutMethod,
+  CirclePayoutRecord,
+  CirclePayoutRequestPayload,
+  CirclePayoutStatus,
   CirclePreview,
   CircleSettingsUpdate,
+  MembershipRequestStatus,
 } from "../types/circle";
 
 const API_BASE = process.env.EXPO_PUBLIC_API_URL ?? "https://api.zaps.app";
@@ -682,4 +699,964 @@ export async function postCircleAnnouncement(
     );
   }
   return (await response.json()) as CircleAnnouncement;
+}
+
+// ── #1178: Circle Membership Requests ────────────────────────────────────────
+
+const VALID_MEMBERSHIP_STATUSES = new Set<string>([
+  "PENDING",
+  "APPROVED",
+  "REJECTED",
+]);
+
+function normalizeMembershipStatus(value: unknown): MembershipRequestStatus | null {
+  if (typeof value !== "string") return null;
+  const upper = value.trim().toUpperCase();
+  return VALID_MEMBERSHIP_STATUSES.has(upper)
+    ? (upper as MembershipRequestStatus)
+    : null;
+}
+
+function normalizeMembershipRequest(
+  value: unknown,
+  fallbackCircleId: string
+): CircleMembershipRequest | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const id =
+    typeof raw.id === "string"
+      ? raw.id
+      : typeof raw.request_id === "string"
+        ? raw.request_id
+        : null;
+  const status = normalizeMembershipStatus(raw.status);
+  if (!id || !status) return null;
+
+  return {
+    id,
+    circle_id:
+      typeof raw.circle_id === "string" ? raw.circle_id : fallbackCircleId,
+    username:
+      typeof raw.username === "string"
+        ? raw.username
+        : typeof raw.requester_username === "string"
+          ? raw.requester_username
+          : typeof raw.requester_address === "string"
+            ? raw.requester_address
+            : "member",
+    requester_address:
+      typeof raw.requester_address === "string"
+        ? raw.requester_address
+        : undefined,
+    status,
+    message: typeof raw.message === "string" ? raw.message : null,
+    reason: typeof raw.reason === "string" ? raw.reason : null,
+    requested_at:
+      typeof raw.requested_at === "string"
+        ? raw.requested_at
+        : typeof raw.created_at === "string"
+          ? raw.created_at
+          : new Date().toISOString(),
+    reviewed_at: typeof raw.reviewed_at === "string" ? raw.reviewed_at : null,
+    reviewed_by: typeof raw.reviewed_by === "string" ? raw.reviewed_by : null,
+  };
+}
+
+export async function submitMembershipRequest(
+  circleId: string,
+  message?: string
+): Promise<CircleMembershipRequest> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/membership-requests`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        message && message.trim().length > 0
+          ? { message: message.trim() }
+          : {}
+      ),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  const normalized = normalizeMembershipRequest(data, circleId);
+  if (!normalized) {
+    throw new CircleServiceError(
+      "The server did not return a valid membership request."
+    );
+  }
+  return normalized;
+}
+
+export async function fetchMyMembershipRequest(
+  circleId: string
+): Promise<CircleMembershipRequest | null> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/membership-requests/me`
+  );
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  if (data === null) return null;
+  const normalized = normalizeMembershipRequest(data, circleId);
+  if (!normalized) {
+    throw new CircleServiceError(
+      "The server returned an invalid membership request status."
+    );
+  }
+  return normalized;
+}
+
+export async function fetchCircleMembershipRequests(
+  circleId: string,
+  options: {
+    status?: MembershipRequestStatus;
+    page?: number;
+    perPage?: number;
+  } = {}
+): Promise<CircleMembershipRequestPage> {
+  const page = options.page ?? 1;
+  const perPage = options.perPage ?? 20;
+  const params = new URLSearchParams({
+    page: String(page),
+    per_page: String(perPage),
+  });
+  if (options.status) {
+    params.append("status", options.status.toLowerCase());
+  }
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/membership-requests?${params.toString()}`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  if (!data || typeof data !== "object") {
+    throw new CircleServiceError(
+      "The server returned incomplete membership requests."
+    );
+  }
+
+  const body = data as Record<string, unknown>;
+  const rawList = Array.isArray(body.requests)
+    ? body.requests
+    : Array.isArray(data)
+      ? data
+      : null;
+
+  if (!rawList) {
+    throw new CircleServiceError(
+      "The server returned incomplete membership requests."
+    );
+  }
+
+  const requests: CircleMembershipRequest[] = [];
+  for (const entry of rawList) {
+    const normalized = normalizeMembershipRequest(entry, circleId);
+    if (!normalized) {
+      throw new CircleServiceError(
+        "The server returned an invalid membership request record."
+      );
+    }
+    requests.push(normalized);
+  }
+
+  const resolvedPage = typeof body.page === "number" ? body.page : page;
+  const resolvedPerPage =
+    typeof body.per_page === "number" ? body.per_page : perPage;
+  const total = typeof body.total === "number" ? body.total : undefined;
+  const hasMore =
+    typeof body.has_more === "boolean"
+      ? body.has_more
+      : total !== undefined
+        ? resolvedPage * resolvedPerPage < total
+        : requests.length === resolvedPerPage;
+
+  return {
+    requests,
+    page: resolvedPage,
+    per_page: resolvedPerPage,
+    has_more: hasMore,
+    total,
+  };
+}
+
+export async function reviewCircleMembershipRequest(
+  circleId: string,
+  requestId: string,
+  approve: boolean,
+  reason?: string
+): Promise<CircleMembershipRequest> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/members/requests/${encodeURIComponent(requestId)}/review`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        approve,
+        reason: reason && reason.trim().length > 0 ? reason.trim() : null,
+      }),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  const normalized = normalizeMembershipRequest(data, circleId);
+  if (!normalized) {
+    throw new CircleServiceError(
+      "The server did not confirm the membership review decision."
+    );
+  }
+  return normalized;
+}
+
+// ── #1179 & #1180: Circle Payout Request & Payout History ────────────────────
+
+const VALID_PAYOUT_METHODS = new Set<string>([
+  "STELLAR_WALLET",
+  "BANK_TRANSFER",
+  "MOBILE_MONEY",
+]);
+
+const VALID_PAYOUT_STATUSES = new Set<string>([
+  "PENDING",
+  "APPROVED",
+  "REJECTED",
+  "COMPLETED",
+  "FAILED",
+]);
+
+const VALID_APPROVAL_STATUSES = new Set<string>([
+  "PENDING",
+  "APPROVED",
+  "REJECTED",
+]);
+
+function normalizePayoutMethod(value: unknown): CirclePayoutMethod {
+  if (typeof value === "string") {
+    const upper = value.trim().toUpperCase();
+    if (VALID_PAYOUT_METHODS.has(upper)) {
+      return upper as CirclePayoutMethod;
+    }
+  }
+  return "STELLAR_WALLET";
+}
+
+function normalizePayoutStatus(value: unknown): CirclePayoutStatus | null {
+  if (typeof value !== "string") return null;
+  const upper = value.trim().toUpperCase();
+  if (upper === "EXECUTED" || upper === "VERIFIED") return "COMPLETED";
+  return VALID_PAYOUT_STATUSES.has(upper) ? (upper as CirclePayoutStatus) : null;
+}
+
+function normalizeApprovalStatus(
+  value: unknown,
+  fallbackPayoutStatus: CirclePayoutStatus
+): CirclePayoutApprovalStatus {
+  if (typeof value === "string") {
+    const upper = value.trim().toUpperCase();
+    if (VALID_APPROVAL_STATUSES.has(upper)) {
+      return upper as CirclePayoutApprovalStatus;
+    }
+  }
+  if (fallbackPayoutStatus === "REJECTED") return "REJECTED";
+  if (
+    fallbackPayoutStatus === "APPROVED" ||
+    fallbackPayoutStatus === "COMPLETED"
+  ) {
+    return "APPROVED";
+  }
+  return "PENDING";
+}
+
+function normalizePayoutRecord(
+  value: unknown,
+  fallbackCircleId: string,
+  fallbackInput?: Partial<CirclePayoutRequestPayload>
+): CirclePayoutRecord | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+
+  const rawRequestId =
+    typeof raw.request_id === "number" || typeof raw.request_id === "string"
+      ? raw.request_id
+      : typeof raw.id === "string"
+        ? raw.id
+        : null;
+  const id =
+    typeof raw.id === "string"
+      ? raw.id
+      : rawRequestId !== null
+        ? String(rawRequestId)
+        : null;
+
+  const payoutStatus =
+    raw.is_executed === true
+      ? "COMPLETED"
+      : normalizePayoutStatus(raw.payout_status) ??
+        normalizePayoutStatus(raw.status);
+
+  if (!id || rawRequestId === null || !payoutStatus) return null;
+
+  const recipient =
+    typeof raw.recipient === "string"
+      ? raw.recipient
+      : typeof raw.to_address === "string"
+        ? raw.to_address
+        : typeof raw.to === "string"
+          ? raw.to
+          : fallbackInput?.destination_wallet ?? "";
+
+  const amount =
+    typeof raw.amount === "string"
+      ? raw.amount
+      : typeof raw.amount === "number"
+        ? String(raw.amount)
+        : fallbackInput?.amount ?? "";
+
+  if (!recipient || !amount) return null;
+
+  const approvers = Array.isArray(raw.approvers)
+    ? raw.approvers.filter((item): item is string => typeof item === "string")
+    : [];
+
+  return {
+    id,
+    request_id: rawRequestId,
+    circle_id:
+      typeof raw.circle_id === "string" ? raw.circle_id : fallbackCircleId,
+    recipient,
+    recipient_username:
+      typeof raw.recipient_username === "string" ? raw.recipient_username : null,
+    requester:
+      typeof raw.requester === "string"
+        ? raw.requester
+        : typeof raw.requester_address === "string"
+          ? raw.requester_address
+          : null,
+    amount,
+    currency:
+      typeof raw.currency === "string"
+        ? raw.currency
+        : typeof raw.asset === "string"
+          ? raw.asset
+          : fallbackInput?.asset ?? "NGN",
+    payout_method: raw.payout_method
+      ? normalizePayoutMethod(raw.payout_method)
+      : fallbackInput?.payout_method,
+    purpose:
+      typeof raw.purpose === "string"
+        ? raw.purpose
+        : fallbackInput?.purpose ?? null,
+    description:
+      typeof raw.description === "string"
+        ? raw.description
+        : fallbackInput?.description ?? null,
+    transaction_reference:
+      typeof raw.transaction_reference === "string"
+        ? raw.transaction_reference
+        : typeof raw.tx_hash === "string"
+          ? raw.tx_hash
+          : null,
+    approval_status: normalizeApprovalStatus(raw.approval_status, payoutStatus),
+    payout_status: payoutStatus,
+    current_approvals:
+      typeof raw.current_approvals === "number"
+        ? raw.current_approvals
+        : approvers.length,
+    required_threshold:
+      typeof raw.required_threshold === "number"
+        ? raw.required_threshold
+        : typeof raw.threshold_at_creation === "number"
+          ? raw.threshold_at_creation
+          : 1,
+    approvers,
+    created_at:
+      typeof raw.created_at === "string"
+        ? raw.created_at
+        : new Date().toISOString(),
+    updated_at: typeof raw.updated_at === "string" ? raw.updated_at : null,
+    executed_at: typeof raw.executed_at === "string" ? raw.executed_at : null,
+  };
+}
+
+function deriveEligibilityFromCircleDetail(
+  circleId: string,
+  detail: Record<string, unknown>
+): CirclePayoutEligibility | null {
+  if (
+    typeof detail.caller_is_member !== "boolean" ||
+    typeof detail.balance !== "string" ||
+    typeof detail.reserved !== "string"
+  ) {
+    return null;
+  }
+
+  try {
+    const balanceStroops = BigInt(detail.balance);
+    const reservedStroops = BigInt(detail.reserved);
+    const availableStroops =
+      balanceStroops > reservedStroops ? balanceStroops - reservedStroops : 0n;
+    const maxPayoutStroops =
+      typeof detail.max_payout === "string" && /^\d+$/.test(detail.max_payout)
+        ? BigInt(detail.max_payout)
+        : 0n;
+    const token = typeof detail.token === "string" ? detail.token : "XLM";
+    const threshold =
+      typeof detail.threshold === "number" && detail.threshold > 0
+        ? detail.threshold
+        : 1;
+
+    return {
+      circle_id: typeof detail.id === "string" ? detail.id : circleId,
+      can_request_payout: detail.caller_is_member,
+      unavailable_reason: detail.caller_is_member
+        ? null
+        : "Only circle members can request payouts.",
+      available_balance: formatStroopsToDecimal(availableStroops),
+      reserved_balance: formatStroopsToDecimal(reservedStroops),
+      min_payout: null,
+      max_payout:
+        maxPayoutStroops > 0n
+          ? formatStroopsToDecimal(maxPayoutStroops)
+          : null,
+      currency: token === "native" ? "XLM" : "USDC",
+      asset: token,
+      required_threshold: threshold,
+      allowed_methods: ["STELLAR_WALLET"],
+      withdrawal_permissions: `Circle member request with ${threshold}-of-N approver confirmation`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPayoutEligibility(
+  circleId: string
+): Promise<CirclePayoutEligibility> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/payout-eligibility`
+  );
+
+  // Fall back to the canonical GET /api/circles/:id detail endpoint when the
+  // dedicated /payout-eligibility route is not exposed by the backend.
+  if (response.status === 404) {
+    const detailResponse = await apiFetch(
+      `${API_BASE}/api/circles/${encodeURIComponent(circleId)}`
+    );
+    if (!detailResponse.ok) {
+      throw new CircleServiceError(
+        await getErrorMessage(detailResponse),
+        detailResponse.status
+      );
+    }
+    let detailData: unknown;
+    try {
+      detailData = await detailResponse.json();
+    } catch {
+      throw new CircleServiceError("The server returned an invalid response.");
+    }
+    const derived =
+      detailData && typeof detailData === "object"
+        ? deriveEligibilityFromCircleDetail(
+            circleId,
+            detailData as Record<string, unknown>
+          )
+        : null;
+    if (!derived) {
+      throw new CircleServiceError(
+        "The server returned incomplete payout eligibility details."
+      );
+    }
+    return derived;
+  }
+
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  if (!data || typeof data !== "object") {
+    throw new CircleServiceError(
+      "The server returned incomplete payout eligibility details."
+    );
+  }
+
+  const raw = data as Record<string, unknown>;
+  if (
+    typeof raw.can_request_payout !== "boolean" ||
+    typeof raw.available_balance !== "string" ||
+    typeof raw.currency !== "string"
+  ) {
+    throw new CircleServiceError(
+      "The server returned incomplete payout eligibility details."
+    );
+  }
+
+  const methods = Array.isArray(raw.allowed_methods)
+    ? raw.allowed_methods
+        .filter((m): m is string => typeof m === "string")
+        .map((m) => normalizePayoutMethod(m))
+    : (["STELLAR_WALLET"] as CirclePayoutMethod[]);
+
+  return {
+    circle_id: typeof raw.circle_id === "string" ? raw.circle_id : circleId,
+    can_request_payout: raw.can_request_payout,
+    unavailable_reason:
+      typeof raw.unavailable_reason === "string" ? raw.unavailable_reason : null,
+    available_balance: raw.available_balance,
+    reserved_balance:
+      typeof raw.reserved_balance === "string" ? raw.reserved_balance : "0",
+    min_payout: typeof raw.min_payout === "string" ? raw.min_payout : null,
+    max_payout: typeof raw.max_payout === "string" ? raw.max_payout : null,
+    currency: raw.currency,
+    asset: typeof raw.asset === "string" ? raw.asset : raw.currency,
+    required_threshold:
+      typeof raw.required_threshold === "number" && raw.required_threshold > 0
+        ? raw.required_threshold
+        : 1,
+    allowed_methods:
+      methods.length > 0 ? Array.from(new Set(methods)) : ["STELLAR_WALLET"],
+    withdrawal_permissions:
+      typeof raw.withdrawal_permissions === "string"
+        ? raw.withdrawal_permissions
+        : "Authorized circle members only",
+  };
+}
+
+export async function submitCirclePayoutRequest(
+  circleId: string,
+  payload: CirclePayoutRequestPayload
+): Promise<CirclePayoutRecord> {
+  // Backend POST /api/circles/:id/payout parses `amount` as i64 stroops
+  // (1 asset unit = 10^7 stroops, max 2^63 - 1).
+  const stroops = parseDecimalToStroops(payload.amount);
+  if (stroops === null || stroops <= 0n) {
+    throw new CircleServiceError(
+      "Amount must be a positive number with at most 7 decimal places."
+    );
+  }
+
+  const normalizedPayload = {
+    to: payload.destination_wallet.trim(),
+    destination_wallet: payload.destination_wallet.trim(),
+    amount: stroops.toString(),
+    display_amount: payload.amount.trim(),
+    asset: payload.asset ?? "XLM",
+    purpose: payload.purpose.trim(),
+    description: payload.description.trim(),
+    payout_method: payload.payout_method,
+  };
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/payout`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(normalizedPayload),
+    }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  const record = normalizePayoutRecord(data, circleId, payload);
+  if (!record) {
+    throw new CircleServiceError(
+      "The server did not return a valid payout request confirmation."
+    );
+  }
+  return record;
+}
+
+export async function fetchCirclePayoutStatus(
+  circleId: string,
+  requestId: string | number,
+  fallback?: Partial<CirclePayoutRequestPayload>
+): Promise<CirclePayoutRecord> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/payout/${encodeURIComponent(String(requestId))}`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  const record = normalizePayoutRecord(data, circleId, {
+    destination_wallet: fallback?.destination_wallet ?? "unknown",
+    amount: fallback?.amount ?? "0",
+    ...fallback,
+  });
+  if (!record) {
+    throw new CircleServiceError(
+      "The server returned an invalid payout status response."
+    );
+  }
+  return record;
+}
+
+export async function fetchCirclePayoutHistory(
+  circleId: string,
+  options: {
+    status?: CirclePayoutStatus;
+    page?: number;
+    perPage?: number;
+  } = {}
+): Promise<CirclePayoutHistoryPage> {
+  const page = options.page ?? 1;
+  const perPage = options.perPage ?? 20;
+  const params = new URLSearchParams({
+    page: String(page),
+    per_page: String(perPage),
+  });
+  if (options.status) {
+    params.append("status", options.status.toLowerCase());
+  }
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/${encodeURIComponent(circleId)}/payouts?${params.toString()}`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  if (!data || typeof data !== "object") {
+    throw new CircleServiceError(
+      "The server returned incomplete payout history."
+    );
+  }
+
+  const body = data as Record<string, unknown>;
+  const rawList = Array.isArray(body.payouts)
+    ? body.payouts
+    : Array.isArray(data)
+      ? data
+      : null;
+
+  if (!rawList) {
+    throw new CircleServiceError(
+      "The server returned incomplete payout history."
+    );
+  }
+
+  const payouts: CirclePayoutRecord[] = [];
+  for (const item of rawList) {
+    const normalized = normalizePayoutRecord(item, circleId);
+    if (!normalized) {
+      throw new CircleServiceError(
+        "The server returned an invalid payout history record."
+      );
+    }
+    payouts.push(normalized);
+  }
+
+  const resolvedPage = typeof body.page === "number" ? body.page : page;
+  const resolvedPerPage =
+    typeof body.per_page === "number" ? body.per_page : perPage;
+  const total = typeof body.total === "number" ? body.total : undefined;
+  const hasMore =
+    typeof body.has_more === "boolean"
+      ? body.has_more
+      : total !== undefined
+        ? resolvedPage * resolvedPerPage < total
+        : payouts.length === resolvedPerPage;
+
+  return {
+    payouts,
+    page: resolvedPage,
+    per_page: resolvedPerPage,
+    has_more: hasMore,
+    total,
+  };
+}
+
+// ── #1181: Circle Notification Center ────────────────────────────────────────
+
+const VALID_NOTIFICATION_TYPES = new Set<string>([
+  "invitation",
+  "new_member",
+  "membership_change",
+  "contribution",
+  "contribution_reminder",
+  "comment",
+  "reaction",
+  "goal_completed",
+  "payout_request",
+  "payout_approval",
+  "rule_change",
+  "announcement",
+]);
+
+function normalizeCircleNotification(value: unknown): CircleNotification | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+
+  if (
+    typeof raw.id !== "string" ||
+    typeof raw.notification_type !== "string" ||
+    typeof raw.title !== "string" ||
+    typeof raw.body !== "string" ||
+    typeof raw.is_read !== "boolean" ||
+    typeof raw.created_at !== "string"
+  ) {
+    return null;
+  }
+
+  const normalizedType = raw.notification_type.trim().toLowerCase();
+  if (!VALID_NOTIFICATION_TYPES.has(normalizedType)) {
+    return null;
+  }
+
+  return {
+    id: raw.id,
+    circle_id: typeof raw.circle_id === "string" ? raw.circle_id : null,
+    notification_type: normalizedType as CircleNotificationType,
+    title: raw.title,
+    body: raw.body,
+    metadata:
+      raw.metadata && typeof raw.metadata === "object"
+        ? (raw.metadata as Record<string, unknown>)
+        : {},
+    is_read: raw.is_read,
+    created_at: raw.created_at,
+  };
+}
+
+export async function fetchCircleNotifications(
+  options: {
+    page?: number;
+    perPage?: number;
+    unreadOnly?: boolean;
+  } = {}
+): Promise<CircleNotificationPage> {
+  const page = options.page ?? 1;
+  const perPage = options.perPage ?? 20;
+  const params = new URLSearchParams({
+    page: String(page),
+    per_page: String(perPage),
+  });
+  if (options.unreadOnly) {
+    params.append("unread_only", "true");
+  }
+
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/notifications?${params.toString()}`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  if (!data || typeof data !== "object") {
+    throw new CircleServiceError(
+      "The server returned incomplete notification data."
+    );
+  }
+
+  const body = data as Record<string, unknown>;
+  if (!Array.isArray(body.notifications)) {
+    throw new CircleServiceError(
+      "The server returned incomplete notification data."
+    );
+  }
+
+  const notifications: CircleNotification[] = [];
+  for (const entry of body.notifications) {
+    const normalized = normalizeCircleNotification(entry);
+    if (!normalized) {
+      throw new CircleServiceError(
+        "The server returned an invalid notification item."
+      );
+    }
+    notifications.push(normalized);
+  }
+
+  const resolvedPage = typeof body.page === "number" ? body.page : page;
+  const resolvedPerPage =
+    typeof body.per_page === "number" ? body.per_page : perPage;
+  const hasMore =
+    typeof body.has_more === "boolean"
+      ? body.has_more
+      : notifications.length === resolvedPerPage;
+
+  return {
+    notifications,
+    page: resolvedPage,
+    per_page: resolvedPerPage,
+    has_more: hasMore,
+    unread_count:
+      typeof body.unread_count === "number" ? body.unread_count : undefined,
+  };
+}
+
+export async function fetchCircleUnreadNotificationCount(): Promise<number> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/notifications/unread-count`
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new CircleServiceError("The server returned an invalid response.");
+  }
+
+  if (
+    !data ||
+    typeof data !== "object" ||
+    typeof (data as Record<string, unknown>).unread_count !== "number"
+  ) {
+    throw new CircleServiceError(
+      "The server returned an invalid unread count."
+    );
+  }
+  return (data as { unread_count: number }).unread_count;
+}
+
+export async function markCircleNotificationRead(
+  notificationId: string
+): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/notifications/${encodeURIComponent(notificationId)}/read`,
+    { method: "POST" }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+}
+
+export async function markAllCircleNotificationsRead(): Promise<number> {
+  const response = await apiFetch(
+    `${API_BASE}/api/circles/notifications/read-all`,
+    { method: "POST" }
+  );
+  if (!response.ok) {
+    throw new CircleServiceError(
+      await getErrorMessage(response),
+      response.status
+    );
+  }
+
+  if (response.status === 204) return 0;
+
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    return 0;
+  }
+
+  if (
+    data &&
+    typeof data === "object" &&
+    typeof (data as Record<string, unknown>).updated === "number"
+  ) {
+    return (data as { updated: number }).updated;
+  }
+  return 0;
 }

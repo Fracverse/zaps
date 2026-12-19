@@ -46,6 +46,24 @@ export default function CircleLayout() {
           title: "Admin Controls",
         }}
       />
+      <Stack.Screen
+        name="membership-requests"
+        options={{
+          title: "Membership Requests",
+        }}
+      />
+      <Stack.Screen
+        name="payout-request"
+        options={{
+          title: "Request Payout",
+        }}
+      />
+      <Stack.Screen
+        name="payout-history"
+        options={{
+          title: "Payout History",
+        }}
+      />
     </Stack>
   );
 }
