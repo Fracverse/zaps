@@ -29,6 +29,7 @@ pub mod splits;
 pub mod user;
 pub use user as users;
 pub mod r#yield;
+pub mod split_events;
 pub mod split_payments;
 pub mod split_stellar;
 
