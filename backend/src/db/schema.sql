@@ -266,3 +266,40 @@ CREATE INDEX IF NOT EXISTS idx_circle_memberships_user_id
     ON circle_memberships(user_id);
 CREATE INDEX IF NOT EXISTS idx_circle_contributions_circle_id
     ON circle_contributions(circle_id);
+
+-- Split payments (#1302, #1308, #1309, #1320)
+CREATE TABLE IF NOT EXISTS split_payments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    creator_id UUID NOT NULL REFERENCES users(id),
+    title VARCHAR(120) NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    total_amount BIGINT NOT NULL CHECK (total_amount > 0),
+    asset VARCHAR(16) NOT NULL DEFAULT 'USDC',
+    category VARCHAR(64) NOT NULL DEFAULT 'Other',
+    split_method VARCHAR(16) NOT NULL DEFAULT 'equal',
+    status VARCHAR(16) NOT NULL DEFAULT 'active',
+    deadline TIMESTAMPTZ,
+    privacy_mode VARCHAR(32) NOT NULL DEFAULT 'participants_only',
+    allow_partial_payments BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS split_participants (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    user_id UUID REFERENCES users(id),
+    address VARCHAR(128) NOT NULL,
+    amount_assigned BIGINT NOT NULL DEFAULT 0,
+    amount_paid BIGINT NOT NULL DEFAULT 0,
+    status VARCHAR(16) NOT NULL DEFAULT 'unpaid',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (split_id, address)
+);
+
+CREATE INDEX IF NOT EXISTS idx_split_payments_creator ON split_payments(creator_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_split_payments_status ON split_payments(status);
+CREATE INDEX IF NOT EXISTS idx_split_payments_deadline ON split_payments(deadline);
+CREATE INDEX IF NOT EXISTS idx_split_participants_user ON split_participants(user_id);
+CREATE INDEX IF NOT EXISTS idx_split_participants_split ON split_participants(split_id);

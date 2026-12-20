@@ -25,6 +25,7 @@ pub mod push_notifications;
 pub mod privy_jwks;
 pub mod social;
 pub mod transactions;
+pub mod splits;
 pub mod user;
 pub use user as users;
 pub mod r#yield;
@@ -207,6 +208,10 @@ pub fn social_routes(pool: sqlx::PgPool) -> Router {
         .route("/comment", post(social::add_comment))
         .route("/comment/:id", delete(social::delete_comment))
         .with_state(pool)
+}
+
+pub fn split_routes(pool: sqlx::PgPool) -> Router {
+    splits::split_routes(pool)
 }
 
 pub fn transaction_routes(pool: sqlx::PgPool) -> Router {
