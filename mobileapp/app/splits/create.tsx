@@ -27,24 +27,19 @@ import { useNetworkStatus } from "../../src/hooks/useNetworkStatus";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   createSplitPayment,
+  fetchSplitCategories,
   type SplitMethod,
   type SplitPrivacyMode,
 } from "../../src/services/splitService";
 import CustomSplitAllocator from "../../src/components/CustomSplitAllocator";
 import EqualSplitReview from "../../src/components/EqualSplitReview";
 import { parseAmountToCents, splitEqually } from "../../src/utils/billSplit";
+import { SPLIT_CATEGORIES } from "../../src/utils/splitCategory";
+import { parseDeadline } from "../../src/utils/splitDeadline";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const SUPPORTED_ASSETS = ["NGNT", "USDC", "USDT", "XLM"];
-const CATEGORIES = [
-  "Food & Dining",
-  "Travel",
-  "Entertainment",
-  "Utilities",
-  "Rent",
-  "Other",
-];
 const SPLIT_METHODS: { label: string; value: SplitMethod }[] = [
   { label: "Equal", value: "equal" },
   { label: "Custom", value: "custom" },
@@ -114,7 +109,19 @@ export default function CreateSplitScreen() {
   const [description, setDescription] = useState("");
   const [totalAmount, setTotalAmount] = useState("");
   const [asset, setAsset] = useState<string>(SUPPORTED_ASSETS[0]);
-  const [category, setCategory] = useState<string>(CATEGORIES[0]);
+  const [categories, setCategories] = useState<readonly string[]>(SPLIT_CATEGORIES);
+  const [category, setCategory] = useState<string>(SPLIT_CATEGORIES[0]);
+
+  useEffect(() => {
+    fetchSplitCategories()
+      .then(({ categories: supported }) => {
+        if (!supported?.length) return;
+        setCategories(supported);
+        setCategory((current) => (supported.includes(current) ? current : supported[0]));
+      })
+      // Keep the built-in list; the server still validates on create.
+      .catch(() => {});
+  }, []);
   const [deadline, setDeadline] = useState("");
   const [splitMethod, setSplitMethod] = useState<SplitMethod>("equal");
 
@@ -176,6 +183,9 @@ export default function CreateSplitScreen() {
       errs.totalAmount = "Amount is too small to split between everyone.";
     if (participants.length === 0)
       errs.participants = "Add at least one participant.";
+    const due = parseDeadline(deadline);
+    if (!due.ok) errs.deadline = due.error;
+    if (!categories.includes(category)) errs.category = "Choose a supported category.";
     if (splitMethod === "custom") {
       const total = Object.values(allocations).reduce((s, v) => s + v, 0);
       if (Math.round(total * 100) !== totalCents)
@@ -188,7 +198,8 @@ export default function CreateSplitScreen() {
   // ── Submit ──────────────────────────────────────────────────────────────────
 
   async function handleSubmit() {
-    if (!validate()) return;
+    const due = parseDeadline(deadline);
+    if (!validate() || !due.ok) return;
     setSubmitting(true);
     try {
       const payload = {
@@ -197,7 +208,7 @@ export default function CreateSplitScreen() {
         total_amount: totalCents / 100,
         asset,
         category,
-        deadline: deadline.trim() || null,
+        deadline: due.deadline,
         split_method: splitMethod,
         privacy_mode: privacyMode,
         participants:
@@ -213,7 +224,7 @@ export default function CreateSplitScreen() {
               }))
             : participants,
       };
-      const created = await createSplitPayment(payload);
+      await createSplitPayment(payload);
       Alert.alert("Split created", "Your split payment was created successfully.", [
         { text: "View splits", onPress: () => router.replace("/splits") },
         { text: "OK", onPress: () => router.back() },
@@ -301,10 +312,11 @@ export default function CreateSplitScreen() {
           {/* Category */}
           <FieldLabel text="Category" />
           <ChipRow
-            options={CATEGORIES}
+            options={[...categories]}
             selected={category}
             onSelect={setCategory}
           />
+          {errors.category ? <Text style={styles.errorText}>{errors.category}</Text> : null}
 
           {/* Deadline */}
           <FieldLabel text="Deadline (YYYY-MM-DD)" />
@@ -312,9 +324,10 @@ export default function CreateSplitScreen() {
             style={styles.input}
             value={deadline}
             onChangeText={setDeadline}
-            placeholder="2025-12-31"
+            placeholder="2027-12-31"
             placeholderTextColor="#bbb"
           />
+          {errors.deadline ? <Text style={styles.errorText}>{errors.deadline}</Text> : null}
 
           {/* Splitting method */}
           <FieldLabel text="Splitting Method" required />

@@ -55,6 +55,8 @@ export interface SplitPayment {
   supported_assets?: string[];
   wallet_balance?: number;
   privacy_mode?: SplitPrivacyMode;
+  is_creator?: boolean;
+  completed_at?: string | null;
 }
 
 export type SplitPrivacyMode = "participants_only" | "creator_and_participant" | "shareable_summary";
@@ -208,5 +210,150 @@ export async function updateSplitPrivacy(
 export async function fetchSplitSummary(splitId: string): Promise<Record<string, unknown>> {
   const headers = await authHeaders();
   const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/summary`, { headers });
+  return res.json();
+}
+
+// ── Cancellation (#1299) ──────────────────────────────────────────────────────
+
+export interface SplitCancellationPreview {
+  can_cancel: boolean;
+  reason?: string;
+  has_contributions: boolean;
+  contributed_amount: number;
+  refund_required: boolean;
+  settlement_required: boolean;
+  affected_participants: number;
+  notice: string;
+}
+
+export async function getSplitCancellationPreview(
+  splitId: string
+): Promise<SplitCancellationPreview> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(
+    `${API_BASE}/api/splits/${splitId}/cancel-preview`,
+    { headers }
+  );
+  return res.json();
+}
+
+export async function cancelSplitPayment(
+  splitId: string
+): Promise<{ status: string; refund_required: boolean; settlement_required: boolean }> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/cancel`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ confirm: true }),
+  });
+  return res.json();
+}
+
+// ── Sharing (#1303) ───────────────────────────────────────────────────────────
+
+export interface SplitShareLink {
+  split_id: string;
+  invite_url: string;
+  expires_at?: string | null;
+  is_expired?: boolean;
+}
+
+/** Create/fetch a secure invitation link for a split (no private amounts exposed). */
+export async function createSplitShareLink(
+  splitId: string
+): Promise<SplitShareLink> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/share-link`, {
+    method: "POST",
+    headers,
+  });
+  return res.json();
+}
+
+// ── Refunds (#1300) ───────────────────────────────────────────────────────────
+
+export type RefundStatus =
+  | "not_eligible"
+  | "eligible"
+  | "pending"
+  | "processing"
+  | "completed"
+  | "failed";
+
+export interface SplitRefund {
+  id?: string;
+  split_id: string;
+  eligible: boolean;
+  can_initiate: boolean;
+  reason?: string;
+  amount: number;
+  asset: string;
+  recipient_address?: string;
+  recipient_username?: string;
+  status: RefundStatus;
+  transaction_reference?: string | null;
+  blockchain_reference?: string | null;
+  requested_at?: string | null;
+  completed_at?: string | null;
+}
+
+export async function fetchSplitRefund(splitId: string): Promise<SplitRefund> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/refund`, {
+    headers,
+  });
+  return res.json();
+}
+
+export async function initiateSplitRefund(
+  splitId: string
+): Promise<SplitRefund> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/refund`, {
+    method: "POST",
+    headers,
+  });
+  return res.json();
+}
+
+// ── Categories (#1305) ────────────────────────────────────────────────────────
+
+export async function fetchSplitCategories(): Promise<{ categories: string[] }> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/categories`, { headers });
+  return res.json();
+}
+
+// ── Deadline (#1301) ──────────────────────────────────────────────────────────
+
+/** Creator only. The server authorizes the change and notifies participants. */
+export async function updateSplitDeadline(
+  splitId: string,
+  deadline: string | null
+): Promise<void> {
+  const headers = await authHeaders();
+  await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/deadline`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ deadline }),
+  });
+}
+
+// ── Payment records (#1306, #1307) ────────────────────────────────────────────
+
+export interface SplitPaymentRecord {
+  id: string;
+  payer_address: string;
+  amount: number;
+  asset: string;
+  status: string;
+  tx_hash: string | null;
+  confirmed_at: string | null;
+}
+
+/** The server returns every record to the creator, and only their own to a participant. */
+export async function fetchSplitPayments(splitId: string): Promise<SplitPaymentRecord[]> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/payments`, { headers });
   return res.json();
 }
