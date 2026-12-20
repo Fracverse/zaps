@@ -709,3 +709,136 @@ pub async fn update_split_payment(
         changed_fields,
     })
 }
+
+#[derive(Debug, Deserialize)]
+pub struct CancelSplitPaymentRequest {
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RefundEvaluation {
+    pub share_id: Uuid,
+    pub user_id: Uuid,
+    pub paid_amount: i64,
+    pub refund_eligible: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CancelSplitPaymentResponse {
+    pub split: SplitPayment,
+    pub refund_evaluations: Vec<RefundEvaluation>,
+}
+
+/// #1322 - Cancel a split payment.
+/// Only the creator can cancel an eligible (non-completed, non-cancelled) split.
+/// Completed contributions are preserved. Refund eligibility is evaluated per share.
+/// Participants are notified and cancelled splits cannot accept new payments.
+pub async fn cancel_split_payment(
+    pool: &PgPool,
+    split_id: Uuid,
+    actor_id: Uuid,
+    req: CancelSplitPaymentRequest,
+) -> Result<CancelSplitPaymentResponse> {
+    let mut tx = pool.begin().await?;
+    let split = sqlx::query_as::<_, SplitPayment>(
+        "SELECT * FROM split_payments WHERE id = $1 FOR UPDATE",
+    )
+    .bind(split_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(SplitPaymentError::SplitNotFound)?;
+
+    if split.creator_id != actor_id {
+        return Err(SplitPaymentError::NotCreator);
+    }
+    match split.status.as_str() {
+        "cancelled" => return Err(SplitPaymentError::SplitNotCancellable),
+        "completed" => return Err(SplitPaymentError::SplitNotCancellable),
+        "draft" | "pending" | "active" => {}
+        _ => return Err(SplitPaymentError::SplitNotCancellable),
+    }
+
+    let shares = sqlx::query_as::<_, SplitShare>(
+        "SELECT * FROM split_payment_shares WHERE split_id = $1 FOR UPDATE",
+    )
+    .bind(split_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    // Preserve completed contributions; evaluate refund eligibility.
+    let mut refund_evaluations: Vec<RefundEvaluation> = Vec::new();
+    for share in &shares {
+        let (refund_eligible, reason) = if share.paid_amount > 0 {
+            (true, "confirmed_contributions_preserved_refund_required".to_string())
+        } else {
+            (false, "no_confirmed_contributions".to_string())
+        };
+        refund_evaluations.push(RefundEvaluation {
+            share_id: share.id,
+            user_id: share.user_id,
+            paid_amount: share.paid_amount,
+            refund_eligible,
+            reason,
+        });
+    }
+
+    let reason = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let updated = sqlx::query_as::<_, SplitPayment>(
+        r#"
+        UPDATE split_payments
+        SET status = 'cancelled',
+            cancelled_at = NOW(),
+            cancelled_by = $2,
+            cancellation_reason = $3,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING *
+        "#,
+    )
+    .bind(split_id)
+    .bind(actor_id)
+    .bind(reason.as_deref())
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let old_values = serde_json::json!({
+        "status": split.status,
+        "cancelled_at": split.cancelled_at,
+        "cancelled_by": split.cancelled_by,
+    });
+    let new_values = serde_json::json!({
+        "status": updated.status,
+        "cancelled_at": updated.cancelled_at,
+        "cancelled_by": updated.cancelled_by,
+        "cancellation_reason": updated.cancellation_reason,
+        "refund_evaluations": refund_evaluations,
+    });
+    audit_split_change(
+        &mut tx,
+        split_id,
+        actor_id,
+        "split_cancelled",
+        old_values,
+        new_values,
+    )
+    .await?;
+
+    let msg = format!(
+        "Split payment \"{}\" was cancelled. No new payments will be accepted.",
+        updated.title
+    );
+    notify_split_participants(&mut tx, split_id, "split_cancelled", &msg).await?;
+
+    tx.commit().await?;
+    Ok(CancelSplitPaymentResponse {
+        split: updated,
+        refund_evaluations,
+    })
+}
