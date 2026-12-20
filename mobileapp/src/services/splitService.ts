@@ -54,7 +54,10 @@ export interface SplitPayment {
   transaction_fee?: number;
   supported_assets?: string[];
   wallet_balance?: number;
+  privacy_mode?: SplitPrivacyMode;
 }
+
+export type SplitPrivacyMode = "participants_only" | "creator_and_participant" | "shareable_summary";
 
 export interface CreateSplitPayload {
   title: string;
@@ -65,6 +68,8 @@ export interface CreateSplitPayload {
   deadline: string | null;
   split_method: SplitMethod;
   participants: { address: string; amount?: number }[];
+  privacy_mode?: SplitPrivacyMode;
+  allow_partial_payments?: boolean;
 }
 
 // ── Dashboard queries ─────────────────────────────────────────────────────────
@@ -146,5 +151,25 @@ export async function submitSplitContribution(
       body: JSON.stringify(payload),
     }
   );
+  return res.json();
+}
+
+
+export async function updateSplitPrivacy(
+  splitId: string,
+  privacyMode: SplitPrivacyMode
+): Promise<{ id: string; privacy_mode: SplitPrivacyMode }> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/privacy`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ privacy_mode: privacyMode }),
+  });
+  return res.json();
+}
+
+export async function fetchSplitSummary(splitId: string): Promise<Record<string, unknown>> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/summary`, { headers });
   return res.json();
 }

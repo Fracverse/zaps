@@ -27,6 +27,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   createSplitPayment,
   type SplitMethod,
+  type SplitPrivacyMode,
 } from "../../src/services/splitService";
 import CustomSplitAllocator from "../../src/components/CustomSplitAllocator";
 import EqualSplitReview from "../../src/components/EqualSplitReview";
@@ -113,6 +114,13 @@ export default function CreateSplitScreen() {
   const [category, setCategory] = useState<string>(CATEGORIES[0]);
   const [deadline, setDeadline] = useState("");
   const [splitMethod, setSplitMethod] = useState<SplitMethod>("equal");
+
+  const PRIVACY_OPTIONS: { label: string; value: SplitPrivacyMode; hint: string }[] = [
+    { label: "Participants only", value: "participants_only", hint: "Only invited participants can view details." },
+    { label: "Creator & participants", value: "creator_and_participant", hint: "Creator and participants can view details." },
+    { label: "Shareable summary", value: "shareable_summary", hint: "Allows a summary link without sensitive financial details." },
+  ];
+  const [privacyMode, setPrivacyMode] = useState<SplitPrivacyMode>("participants_only");
   const [participantInput, setParticipantInput] = useState("");
   const [participants, setParticipants] = useState<
     Array<{ address: string; amount?: number }>
@@ -188,6 +196,7 @@ export default function CreateSplitScreen() {
         category,
         deadline: deadline.trim() || null,
         split_method: splitMethod,
+        privacy_mode: privacyMode,
         participants:
           splitMethod === "custom"
             ? participants.map((p) => ({
@@ -384,7 +393,26 @@ export default function CreateSplitScreen() {
               </>
             )}
 
-          {/* Submit */}
+            {/* Privacy */}
+          <FieldLabel text="Privacy" />
+          <View style={{ gap: 8, marginBottom: 12 }}>
+            {PRIVACY_OPTIONS.map((opt) => (
+              <TouchableOpacity
+                key={opt.value}
+                style={[styles.privacyOption, privacyMode === opt.value && styles.privacyOptionActive]}
+                onPress={() => setPrivacyMode(opt.value)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: privacyMode === opt.value }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.privacyLabel, privacyMode === opt.value && styles.privacyLabelActive]}>{opt.label}</Text>
+                  <Text style={styles.privacyHint}>{opt.hint}</Text>
+                </View>
+                {privacyMode === opt.value ? <Ionicons name="checkmark-circle" size={20} color={COLORS.primary} /> : null}
+              </TouchableOpacity>
+            ))}
+          </View>
+        {/* Submit */}
           <TouchableOpacity
             style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
             onPress={handleSubmit}
@@ -442,6 +470,19 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   inputError: { borderColor: "#C62828" },
+  privacyOption: {
+    borderWidth: 1,
+    borderColor: "#E2E6EA",
+    borderRadius: 12,
+    padding: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  privacyOptionActive: { borderColor: COLORS.primary, backgroundColor: "#F3F7FB" },
+  privacyLabel: { fontSize: 14, fontWeight: "600", color: COLORS.darkGray },
+  privacyLabelActive: { color: COLORS.primary },
+  privacyHint: { fontSize: 12, color: "#666", marginTop: 2 },
   errorText: {
     fontSize: 12,
     color: "#C62828",
