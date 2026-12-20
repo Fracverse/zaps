@@ -5,7 +5,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
@@ -16,6 +15,7 @@ import { COLORS } from "../../src/constants/colors";
 import { fetchSplitDashboard, type SplitPayment } from "../../src/services/splitService";
 import { useNetworkStatus } from "../../src/hooks/useNetworkStatus";
 import { useSplitRealtime } from "../../src/hooks/useSplitRealtime";
+import { filterByCategory, normalizeCategory, SPLIT_CATEGORIES } from "../../src/utils/splitCategory";
 
 type DashboardData = {
   active: SplitPayment[];
@@ -52,6 +52,7 @@ function SplitCard({ split, onPress }: { split: SplitPayment; onPress: () => voi
         </Text>
       </View>
       <Text style={styles.cardAmount}>{formatAmount(split.total_amount, split.asset)}</Text>
+      <Text style={styles.cardMeta}>{normalizeCategory(split.category)}</Text>
       <Text style={styles.cardMeta}>
         Paid {formatAmount(split.amount_paid ?? 0, split.asset)} · Remaining {formatAmount(split.remaining_balance ?? 0, split.asset)}
       </Text>
@@ -79,6 +80,7 @@ export default function SplitDashboardScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [category, setCategory] = useState<string | null>(null);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -103,7 +105,7 @@ export default function SplitDashboardScreen() {
   }, [load]);
 
   // Real-time sync: refresh on split events (hook dedupes duplicate events).
-  const { status: realtimeStatus, lastEvent } = useSplitRealtime({
+  const { status: realtimeStatus } = useSplitRealtime({
     enabled: true,
     onEvent: () => {
       // Refresh on relevant events without forcing a loading spinner.
@@ -139,11 +141,8 @@ export default function SplitDashboardScreen() {
   const isEmpty = !loading && !error && sections.every((s) => s.items.length === 0);
 
   const openSplit = (id: string) => {
-    // No detail screen in this codebase; route to privacy/settings as a safe existing action.
-    router.push({ pathname: "/splits/privacy", params: { id } });
+    router.push({ pathname: "/splits/[id]", params: { id } });
   };
-
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
 
   return (
     <SafeAreaView style={styles.container}>
@@ -207,9 +206,27 @@ export default function SplitDashboardScreen() {
                 </TouchableOpacity>
               </View>
 
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.actions}>
+                {[null, ...SPLIT_CATEGORIES].map((option) => (
+                  <TouchableOpacity
+                    key={option ?? "All"}
+                    style={[category === option ? styles.primaryBtnSmall : styles.secondaryBtnSmall, styles.filterChip]}
+                    onPress={() => setCategory(option)}
+                    accessibilityState={{ selected: category === option }}
+                  >
+                    <Text style={category === option ? styles.primaryBtnText : styles.secondaryBtnText}>
+                      {option ?? "All"}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
               {sections.map((section) => (
-                <Section key={section.title} title={section.title} items={section.items} onPress={openSplit} />
+                <Section key={section.title} title={section.title} items={filterByCategory(section.items, category)} onPress={openSplit} />
               ))}
+              {category && sections.every((s) => filterByCategory(s.items, category).length === 0) ? (
+                <Text style={styles.updatedText}>No splits in {category}.</Text>
+              ) : null}
 
               {lastUpdated ? (
                 <Text style={styles.updatedText}>Last updated {lastUpdated.toLocaleTimeString()}</Text>
@@ -263,6 +280,7 @@ const styles = StyleSheet.create({
   secondaryBtnSmall: { flex: 1, borderWidth: 1, borderColor: COLORS.primary, paddingVertical: 12, borderRadius: 10, alignItems: "center" },
   secondaryBtnText: { color: COLORS.primary, fontWeight: "700" },
   retryBtn: { marginTop: 8, alignSelf: "center", paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, borderWidth: 1, borderColor: COLORS.primary },
+  filterChip: { flex: 0, paddingHorizontal: 14 },
   retryText: { color: COLORS.primary, fontWeight: "600" },
   updatedText: { marginTop: 8, textAlign: "center", fontSize: 12, color: "#888" },
 });

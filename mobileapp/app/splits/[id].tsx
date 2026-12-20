@@ -24,6 +24,9 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { Ionicons } from "@expo/vector-icons";
 import { COLORS } from "../../src/constants/colors";
+import SplitDeadlineEditor from "../../src/components/SplitDeadlineEditor";
+import { normalizeCategory } from "../../src/utils/splitCategory";
+import { timeRemaining } from "../../src/utils/splitDeadline";
 import {
   cancelSplitPayment,
   createSplitShareLink,
@@ -105,6 +108,13 @@ export default function SplitDetails() {
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
+
+  // Re-render each minute so the remaining time stays current.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   async function onInitiateRefund() {
     if (!split || !refund || refundActionLoading) return;
@@ -301,8 +311,30 @@ export default function SplitDetails() {
               <Row label="Total paid" value={fmt(split.amount_paid, split.asset)} />
               <Row label="Outstanding" value={fmt(split.remaining_balance, split.asset)} />
               <Row label="Status" value={split.status} />
+              <Row label="Category" value={normalizeCategory(split.category)} />
               <Row label="Deadline" value={split.deadline ? new Date(split.deadline).toLocaleDateString() : "None"} />
+              {!!split.deadline && split.status !== "completed" && split.status !== "cancelled" && (
+                <Row label="Time remaining" value={timeRemaining(split.deadline, now)} />
+              )}
             </View>
+
+            {split.is_creator && split.status !== "completed" && split.status !== "cancelled" && (
+              <SplitDeadlineEditor splitId={split.id} onSaved={() => load()} />
+            )}
+
+            <TouchableOpacity onPress={() => router.push({ pathname: "/splits/settlement", params: { id: split.id } })}>
+              <Text style={styles.section}>Settlement summary ›</Text>
+            </TouchableOpacity>
+            {split.status === "completed" && (
+              <TouchableOpacity onPress={() => router.push({ pathname: "/splits/receipt", params: { id: split.id } })}>
+                <Text style={styles.section}>Receipt ›</Text>
+              </TouchableOpacity>
+            )}
+            {split.is_creator && (
+              <TouchableOpacity onPress={() => router.push({ pathname: "/splits/privacy", params: { id: split.id } })}>
+                <Text style={styles.section}>Privacy settings ›</Text>
+              </TouchableOpacity>
+            )}
 
             {split.status === "cancelled" && (
               <View style={styles.noticeCard}>
@@ -410,8 +442,9 @@ export default function SplitDetails() {
                     <Text style={styles.cancelHint}>Refund completed.</Text>
                   )}
                 </View>
-              )}
+              ) : null}
             </View>
+            )}
 
             {canCancel && (
               <View style={styles.cancelSection}>
