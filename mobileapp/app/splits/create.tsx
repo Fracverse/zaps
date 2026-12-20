@@ -23,6 +23,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { COLORS } from "../../src/constants/colors";
+import { useNetworkStatus } from "../../src/hooks/useNetworkStatus";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   createSplitPayment,
@@ -96,6 +97,8 @@ function ChipRow<T extends string>({
 
 export default function CreateSplitScreen() {
   const router = useRouter();
+  const { isConnected } = useNetworkStatus();
+  const isOffline = isConnected === false;
 
   useEffect(() => {
     AsyncStorage.getItem("split_onboarding_seen_v1")
@@ -211,7 +214,10 @@ export default function CreateSplitScreen() {
             : participants,
       };
       const created = await createSplitPayment(payload);
-      router.replace(`/splits/${created.id}`);
+      Alert.alert("Split created", "Your split payment was created successfully.", [
+        { text: "View splits", onPress: () => router.replace("/splits") },
+        { text: "OK", onPress: () => router.back() },
+      ]);
     } catch {
       Alert.alert("Error", "Could not create the split payment. Try again.");
     } finally {
@@ -233,6 +239,11 @@ export default function CreateSplitScreen() {
         </TouchableOpacity>
       </View>
 
+      {isOffline ? (
+        <View style={styles.offlineBanner}>
+          <Text style={styles.offlineBannerText}>You are offline. You can review the form, but creating a split requires a connection.</Text>
+        </View>
+      ) : null}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -483,6 +494,8 @@ const styles = StyleSheet.create({
   privacyLabel: { fontSize: 14, fontWeight: "600", color: COLORS.darkGray },
   privacyLabelActive: { color: COLORS.primary },
   privacyHint: { fontSize: 12, color: "#666", marginTop: 2 },
+  offlineBanner: { backgroundColor: "#FFF8E1", paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: "#F2E7B3" },
+  offlineBannerText: { color: "#7A5B00", fontSize: 12, lineHeight: 18 },
   errorText: {
     fontSize: 12,
     color: "#C62828",
