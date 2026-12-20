@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
@@ -141,6 +142,8 @@ export default function SplitDashboardScreen() {
     // No detail screen in this codebase; route to privacy/settings as a safe existing action.
     router.push({ pathname: "/splits/privacy", params: { id } });
   };
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
 
   return (
     <SafeAreaView style={styles.container}>
