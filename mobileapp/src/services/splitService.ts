@@ -69,6 +69,21 @@ export interface CreateSplitPayload {
 
 // ── Dashboard queries ─────────────────────────────────────────────────────────
 
+export interface SplitSearchParams {
+  search?: string;
+  statuses?: Array<SplitStatus | "overdue">;
+  page?: number;
+  limit?: number;
+}
+
+export interface SplitSearchResult {
+  items: SplitPayment[];
+  total: number;
+  page: number;
+  limit: number;
+  has_more: boolean;
+}
+
 /** Fetch all split payments visible to the authenticated user. */
 export async function fetchSplitDashboard(): Promise<{
   active: SplitPayment[];
@@ -79,6 +94,28 @@ export async function fetchSplitDashboard(): Promise<{
 }> {
   const headers = await authHeaders();
   const res = await fetchWithRetry(`${API_BASE}/api/splits/dashboard`, {
+    headers,
+  });
+  return res.json();
+}
+
+/**
+ * Search and filter split payments (server-side).
+ * Supports multiple statuses, overdue filter, pagination, and text search.
+ */
+export async function searchSplits(
+  params: SplitSearchParams
+): Promise<SplitSearchResult> {
+  const headers = await authHeaders();
+  const query = new URLSearchParams();
+  if (params.search?.trim()) query.set("search", params.search.trim());
+  if (params.statuses && params.statuses.length > 0) {
+    query.set("status", params.statuses.join(","));
+  }
+  query.set("page", String(params.page ?? 1));
+  query.set("limit", String(params.limit ?? 10));
+
+  const res = await fetchWithRetry(`${API_BASE}/api/splits?${query.toString()}`, {
     headers,
   });
   return res.json();

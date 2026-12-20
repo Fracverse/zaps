@@ -1,19 +1,18 @@
 /**
- * Split Payments Dashboard  (#1279)
+ * Split Payments Dashboard  (#1279, #1304)
  *
  * Displays active, created, received, completed and pending splits.
- * Each card shows title, total bill, creator, participant count,
- * amount paid and remaining balance.
+ * Supports backend-backed search, multi-filtering, pagination and clear.
  */
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
-  FlatList,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
@@ -23,7 +22,9 @@ import { useRouter } from "expo-router";
 import { COLORS } from "../../src/constants/colors";
 import {
   fetchSplitDashboard,
+  searchSplits,
   type SplitPayment,
+  type SplitStatus,
 } from "../../src/services/splitService";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -31,6 +32,16 @@ import {
 function fmt(amount: number, asset: string) {
   return `${amount.toLocaleString()} ${asset}`;
 }
+
+const FILTERS: Array<{ label: string; value: SplitStatus | "overdue" }> = [
+  { label: "Active", value: "active" },
+  { label: "Completed", value: "completed" },
+  { label: "Pending", value: "pending" },
+  { label: "Cancelled", value: "cancelled" },
+  { label: "Overdue", value: "overdue" },
+];
+
+const PAGE_LIMIT = 10;
 
 // ── Split card ────────────────────────────────────────────────────────────────
 
@@ -42,6 +53,7 @@ function SplitCard({
   onPress: () => void;
 }) {
   const isComplete = split.status === "completed";
+  const isCancelled = split.status === "cancelled";
   return (
     <TouchableOpacity style={styles.card} onPress={onPress} activeOpacity={0.8}>
       <View style={styles.cardHeader}>
@@ -51,13 +63,25 @@ function SplitCard({
         <View
           style={[
             styles.badge,
-            { backgroundColor: isComplete ? "#E0F5E9" : "#FFF3E0" },
+            {
+              backgroundColor: isComplete
+                ? "#E0F5E9"
+                : isCancelled
+                  ? "#FDECEA"
+                  : "#FFF3E0",
+            },
           ]}
         >
           <Text
             style={[
               styles.badgeText,
-              { color: isComplete ? "#2E7D32" : "#E65100" },
+              {
+                color: isComplete
+                  ? "#2E7D32"
+                  : isCancelled
+                    ? "#C62828"
+                    : "#E65100",
+              },
             ]}
           >
             {split.status}
@@ -131,6 +155,19 @@ export default function SplitsDashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
+  // Search/filter state
+  const [searchInput, setSearchInput] = useState("");
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<Array<SplitStatus | "overdue">>([]);
+  const [page, setPage] = useState(1);
+  const [results, setResults] = useState<SplitPayment[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState("");
+
+  const isFiltering = query.trim().length > 0 || selected.length > 0;
+
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
@@ -150,7 +187,62 @@ export default function SplitsDashboard() {
     load();
   }, [load]);
 
+  const runSearch = useCallback(
+    async (q: string, statuses: Array<SplitStatus | "overdue">, p: number) => {
+      setSearchLoading(true);
+      setSearchError("");
+      try {
+        const res = await searchSplits({
+          search: q,
+          statuses,
+          page: p,
+          limit: PAGE_LIMIT,
+        });
+        setResults(res.items ?? []);
+        setTotal(res.total ?? 0);
+        setHasMore(Boolean(res.has_more));
+      } catch {
+        setSearchError("Could not load search results. Try again.");
+        setResults([]);
+        setTotal(0);
+        setHasMore(false);
+      } finally {
+        setSearchLoading(false);
+      }
+    },
+    []
+  );
+
+  // Trigger backend search when query/filters/page change.
+  useEffect(() => {
+    if (!isFiltering) return;
+    runSearch(query, selected, page);
+  }, [query, selected, page, isFiltering, runSearch]);
+
   const goToDetail = (id: string) => router.push(`/splits/${id}`);
+
+  function toggleFilter(value: SplitStatus | "overdue") {
+    setPage(1);
+    setSelected((prev) =>
+      prev.includes(value) ? prev.filter((v) => v !== value) : [...prev, value]
+    );
+  }
+
+  function submitSearch() {
+    setPage(1);
+    setQuery(searchInput.trim());
+  }
+
+  function clearFilters() {
+    setSearchInput("");
+    setQuery("");
+    setSelected([]);
+    setPage(1);
+    setResults([]);
+    setTotal(0);
+    setHasMore(false);
+    setSearchError("");
+  }
 
   if (loading) {
     return (
@@ -167,6 +259,8 @@ export default function SplitsDashboard() {
       data.received.length > 0 ||
       data.completed.length > 0 ||
       data.pending_contributions.length > 0);
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
 
   return (
     <SafeAreaView style={styles.container}>
@@ -185,16 +279,114 @@ export default function SplitsDashboard() {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => load(true)}
+            onRefresh={() => (isFiltering ? runSearch(query, selected, page) : load(true))}
             tintColor={COLORS.primary}
           />
         }
+        keyboardShouldPersistTaps="handled"
       >
-        {error ? (
+        <View style={styles.searchRow}>
+          <Ionicons name="search" size={18} color="#888" style={styles.searchIcon} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search title, creator, participant, reference"
+            placeholderTextColor="#999"
+            value={searchInput}
+            onChangeText={setSearchInput}
+            onSubmitEditing={submitSearch}
+            returnKeyType="search"
+            autoCapitalize="none"
+          />
+          {searchInput.length > 0 ? (
+            <TouchableOpacity onPress={() => { setSearchInput(""); if (query) { setQuery(""); setPage(1); } }}>
+              <Ionicons name="close-circle" size={18} color="#999" />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        <View style={styles.filterRow}>
+          {FILTERS.map((f) => {
+            const active = selected.includes(f.value);
+            return (
+              <TouchableOpacity
+                key={f.value}
+                style={[styles.filterChip, active && styles.filterChipActive]}
+                onPress={() => toggleFilter(f.value)}
+              >
+                <Text style={[styles.filterText, active && styles.filterTextActive]}>
+                  {f.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {isFiltering && (
+          <View style={styles.filterMeta}>
+            <Text style={styles.filterMetaText}>
+              {total} result{total === 1 ? "" : "s"}
+            </Text>
+            <TouchableOpacity onPress={clearFilters}>
+              <Text style={styles.clearText}>Clear filters</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {error && !isFiltering ? (
           <View style={styles.center}>
             <Ionicons name="cloud-offline-outline" size={48} color="#999" />
             <Text style={styles.errorText}>{error}</Text>
           </View>
+        ) : isFiltering ? (
+          <>
+            {searchLoading ? (
+              <View style={styles.center}>
+                <ActivityIndicator size="small" color={COLORS.primary} />
+                <Text style={styles.emptyText}>Searching...</Text>
+              </View>
+            ) : searchError ? (
+              <View style={styles.center}>
+                <Ionicons name="cloud-offline-outline" size={48} color="#999" />
+                <Text style={styles.errorText}>{searchError}</Text>
+              </View>
+            ) : results.length === 0 ? (
+              <View style={styles.center}>
+                <Ionicons name="search-outline" size={56} color="#ccc" />
+                <Text style={styles.emptyText}>No split payments found.</Text>
+                <Text style={styles.noResultSub}>
+                  Try a different search or clear your filters.
+                </Text>
+                <TouchableOpacity onPress={clearFilters} style={styles.emptyBtn}>
+                  <Text style={styles.emptyBtnText}>Clear filters</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <>
+                {results.map((s) => (
+                  <SplitCard key={s.id} split={s} onPress={() => goToDetail(s.id)} />
+                ))}
+                <View style={styles.pagination}>
+                  <TouchableOpacity
+                    style={[styles.pageBtn, page <= 1 && styles.pageBtnDisabled]}
+                    onPress={() => setPage((p) => Math.max(1, p - 1))}
+                    disabled={page <= 1}
+                  >
+                    <Text style={styles.pageBtnText}>Previous</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.pageInfo}>
+                    Page {page} of {totalPages}
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.pageBtn, !hasMore && styles.pageBtnDisabled]}
+                    onPress={() => setPage((p) => p + 1)}
+                    disabled={!hasMore}
+                  >
+                    <Text style={styles.pageBtnText}>Next</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </>
         ) : !hasAnything ? (
           <View style={styles.center}>
             <Ionicons name="receipt-outline" size={56} color="#ccc" />
@@ -208,11 +400,7 @@ export default function SplitsDashboard() {
           </View>
         ) : (
           <>
-            <Section
-              title="Active"
-              items={data!.active}
-              onPress={goToDetail}
-            />
+            <Section title="Active" items={data!.active} onPress={goToDetail} />
             <Section
               title="Pending your contribution"
               items={data!.pending_contributions}
@@ -223,16 +411,8 @@ export default function SplitsDashboard() {
               items={data!.created_by_me}
               onPress={goToDetail}
             />
-            <Section
-              title="Received"
-              items={data!.received}
-              onPress={goToDetail}
-            />
-            <Section
-              title="Completed"
-              items={data!.completed}
-              onPress={goToDetail}
-            />
+            <Section title="Received" items={data!.received} onPress={goToDetail} />
+            <Section title="Completed" items={data!.completed} onPress={goToDetail} />
           </>
         )}
       </ScrollView>
@@ -270,6 +450,65 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primary,
     borderRadius: 20,
     padding: 6,
+  },
+  searchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: COLORS.white,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: "#E6E6E6",
+    marginBottom: 10,
+  },
+  searchIcon: { marginRight: 8 },
+  searchInput: {
+    flex: 1,
+    fontSize: 14,
+    color: COLORS.primary,
+    fontFamily: "Outfit_400Regular",
+    padding: 0,
+  },
+  filterRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 10,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "#DDD",
+    backgroundColor: COLORS.white,
+  },
+  filterChipActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  filterText: {
+    fontSize: 12,
+    color: "#555",
+    fontFamily: "Outfit_500Medium",
+  },
+  filterTextActive: { color: COLORS.white },
+  filterMeta: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  filterMetaText: {
+    fontSize: 12,
+    color: "#777",
+    fontFamily: "Outfit_400Regular",
+  },
+  clearText: {
+    fontSize: 12,
+    color: COLORS.primary,
+    fontFamily: "Outfit_600SemiBold",
   },
   section: { marginBottom: 24 },
   sectionTitle: {
@@ -346,6 +585,13 @@ const styles = StyleSheet.create({
     color: "#aaa",
     fontFamily: "Outfit_400Regular",
   },
+  noResultSub: {
+    marginTop: 6,
+    fontSize: 13,
+    color: "#999",
+    textAlign: "center",
+    fontFamily: "Outfit_400Regular",
+  },
   emptyBtn: {
     marginTop: 16,
     backgroundColor: COLORS.primary,
@@ -357,5 +603,31 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontFamily: "Outfit_500Medium",
     fontSize: 14,
+  },
+  pagination: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: 8,
+    paddingVertical: 8,
+  },
+  pageBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: "#DDD",
+  },
+  pageBtnDisabled: { opacity: 0.45 },
+  pageBtnText: {
+    fontSize: 13,
+    color: COLORS.primary,
+    fontFamily: "Outfit_500Medium",
+  },
+  pageInfo: {
+    fontSize: 12,
+    color: "#666",
+    fontFamily: "Outfit_400Regular",
   },
 });
