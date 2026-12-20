@@ -1,14 +1,16 @@
 /**
- * Split Payment Details  (#1288)
+ * Split Payment Details  (#1288, #1299)
  *
  * Loads a single split by its id and shows the bill, method, deadline,
  * paid / outstanding figures and each participant's contribution status.
  * A 401/403 from the backend hides all figures behind an access message.
+ * Creators can review cancellation consequences and cancel when permitted.
  */
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -19,7 +21,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { COLORS } from "../../src/constants/colors";
-import { fetchSplitById, type SplitPayment } from "../../src/services/splitService";
+import {
+  cancelSplitPayment,
+  fetchSplitById,
+  getSplitCancellationPreview,
+  type SplitCancellationPreview,
+  type SplitPayment,
+} from "../../src/services/splitService";
 import {
   contributionPaymentStatus,
   outstandingContribution,
@@ -44,15 +52,27 @@ export default function SplitDetails() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [cancelPreview, setCancelPreview] = useState<SplitCancellationPreview | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   const load = useCallback(async (isRefresh = false) => {
     if (!id) return;
     if (isRefresh) setRefreshing(true);
     setError("");
     try {
-      setSplit(await fetchSplitById(id));
+      const result = await fetchSplitById(id);
+      setSplit(result);
+      // Permission-aware cancellation preview (backend enforces access).
+      try {
+        const preview = await getSplitCancellationPreview(id);
+        setCancelPreview(preview);
+      } catch {
+        // No permission or not cancellable; hide cancel action.
+        setCancelPreview(null);
+      }
     } catch (e) {
       setSplit(null);
+      setCancelPreview(null);
       const msg = e instanceof Error ? e.message : "";
       setError(/HTTP 40[13]/.test(msg)
         ? "You don't have access to this split payment."
@@ -65,6 +85,60 @@ export default function SplitDetails() {
 
   useEffect(() => { load(); }, [load]);
 
+  async function onCancel() {
+    if (!split || !cancelPreview?.can_cancel || cancelling) return;
+
+    const consequences = [
+      `Cancel "${split.title}"?`,
+      "",
+      cancelPreview.has_contributions
+        ? `Participants have already contributed ${fmt(cancelPreview.contributed_amount, split.asset)}. Existing payments will not be discarded.`
+        : "No contributions have been recorded yet.",
+      cancelPreview.refund_required
+        ? "Refunds will be required for contributed amounts."
+        : "No refunds are required.",
+      cancelPreview.settlement_required
+        ? "Settlement review is required before closure."
+        : "No settlement action is required.",
+      `Affected participants will be notified (${cancelPreview.affected_participants}).`,
+      cancelPreview.notice ? `\n${cancelPreview.notice}` : "",
+      "\nThis action cannot be undone and the split will stop accepting contributions.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    Alert.alert("Cancel split payment", consequences, [
+      { text: "Keep split", style: "cancel" },
+      {
+        text: "Cancel split",
+        style: "destructive",
+        onPress: async () => {
+          setCancelling(true);
+          try {
+            const res = await cancelSplitPayment(split.id);
+            Alert.alert(
+              "Split cancelled",
+              res.refund_required || res.settlement_required
+                ? "The split was cancelled. Existing contributions remain recorded and required refunds/settlements are shown below."
+                : "The split was cancelled. Affected participants were notified."
+            );
+            await load();
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : "";
+            Alert.alert(
+              "Could not cancel split",
+              /HTTP 40[13]/.test(msg)
+                ? "You do not have permission to cancel this split."
+                : "The split could not be cancelled. Please try again."
+            );
+          } finally {
+            setCancelling(false);
+          }
+        },
+      },
+    ]);
+  }
+
   if (loading) {
     return (
       <SafeAreaView style={styles.center}>
@@ -75,6 +149,7 @@ export default function SplitDetails() {
 
   const paidCount = split?.participants.filter((p) => p.paid).length ?? 0;
   const canPay = !!split && split.status !== "completed" && split.status !== "cancelled" && split.remaining_balance > 0;
+  const canCancel = !!split && split.status !== "cancelled" && split.status !== "completed" && !!cancelPreview?.can_cancel;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -96,8 +171,18 @@ export default function SplitDetails() {
               <Row label="Participants" value={`${split.participants.length} (${paidCount} paid)`} />
               <Row label="Total paid" value={fmt(split.amount_paid, split.asset)} />
               <Row label="Outstanding" value={fmt(split.remaining_balance, split.asset)} />
+              <Row label="Status" value={split.status} />
               <Row label="Deadline" value={split.deadline ? new Date(split.deadline).toLocaleDateString() : "None"} />
             </View>
+
+            {split.status === "cancelled" && (
+              <View style={styles.noticeCard}>
+                <Text style={styles.noticeTitle}>This split is cancelled</Text>
+                <Text style={styles.noticeText}>
+                  New contributions are disabled. Any existing contributions remain recorded and any required refunds or settlements must be handled.
+                </Text>
+              </View>
+            )}
 
             <Text style={styles.section}>Contributions</Text>
             {split.participants.map((p) => {
@@ -144,6 +229,35 @@ export default function SplitDetails() {
                 <Text style={styles.payText}>Pay my share</Text>
               </TouchableOpacity>
             )}
+
+            {canCancel && (
+              <View style={styles.cancelSection}>
+                <Text style={styles.section}>Cancel split</Text>
+                <Text style={styles.cancelHint}>
+                  Cancelling stops new contributions. Existing payments are not discarded
+                  {cancelPreview?.has_contributions
+                    ? ` and ${fmt(cancelPreview.contributed_amount, split.asset)} already contributed will require refund/settlement review.`
+                    : "."}
+                </Text>
+                {cancelPreview?.refund_required && (
+                  <Text style={styles.cancelWarn}>Refunds will be required for contributed funds.</Text>
+                )}
+                {cancelPreview?.settlement_required && (
+                  <Text style={styles.cancelWarn}>Settlement review will be required.</Text>
+                )}
+                <TouchableOpacity
+                  style={[styles.cancelBtn, cancelling && styles.btnDisabled]}
+                  onPress={onCancel}
+                  disabled={cancelling}
+                >
+                  {cancelling ? (
+                    <ActivityIndicator color={COLORS.white} />
+                  ) : (
+                    <Text style={styles.cancelBtnText}>Cancel split payment</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
           </>
         )}
       </ScrollView>
@@ -171,4 +285,25 @@ const styles = StyleSheet.create({
   error: { textAlign: "center", color: "#C62828", marginTop: 40 },
   payBtn: { backgroundColor: COLORS.primary, borderRadius: 12, padding: 16, alignItems: "center", marginTop: 20 },
   payText: { color: COLORS.white, fontWeight: "700", fontSize: 16 },
+  noticeCard: {
+    backgroundColor: "#FDECEA",
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 12,
+    gap: 4,
+  },
+  noticeTitle: { fontSize: 14, fontWeight: "700", color: "#C62828" },
+  noticeText: { fontSize: 13, color: "#7A1F1F", lineHeight: 18 },
+  cancelSection: { marginTop: 8, gap: 8 },
+  cancelHint: { fontSize: 13, color: "#666", lineHeight: 18 },
+  cancelWarn: { fontSize: 13, color: "#B26A00", lineHeight: 18 },
+  cancelBtn: {
+    backgroundColor: "#C62828",
+    borderRadius: 12,
+    padding: 14,
+    alignItems: "center",
+    marginTop: 4,
+  },
+  cancelBtnText: { color: COLORS.white, fontWeight: "700", fontSize: 15 },
+  btnDisabled: { opacity: 0.6 },
 });

@@ -67,6 +67,26 @@ export default function SplitPaymentScreen() {
     );
   }
 
+  if (split.status === "cancelled" || split.status === "completed") {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.header}>
+          <TouchableOpacity onPress={() => router.back()}>
+            <Ionicons name="arrow-back" size={24} color={COLORS.primary} />
+          </TouchableOpacity>
+          <Text style={styles.title}>Pay your share</Text>
+          <View style={{ width: 24 }} />
+        </View>
+        <View style={styles.center}>
+          <Ionicons name="lock-closed-outline" size={40} color="#999" />
+          <Text style={styles.error}>
+            This split is {split.status} and cannot receive new contributions.
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   const participant = split.participants.find(
     (item) =>
       item.is_current_user &&

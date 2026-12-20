@@ -185,3 +185,39 @@ export async function submitSplitContribution(
   );
   return res.json();
 }
+
+// ── Cancellation (#1299) ──────────────────────────────────────────────────────
+
+export interface SplitCancellationPreview {
+  can_cancel: boolean;
+  reason?: string;
+  has_contributions: boolean;
+  contributed_amount: number;
+  refund_required: boolean;
+  settlement_required: boolean;
+  affected_participants: number;
+  notice: string;
+}
+
+export async function getSplitCancellationPreview(
+  splitId: string
+): Promise<SplitCancellationPreview> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(
+    `${API_BASE}/api/splits/${splitId}/cancel-preview`,
+    { headers }
+  );
+  return res.json();
+}
+
+export async function cancelSplitPayment(
+  splitId: string
+): Promise<{ status: string; refund_required: boolean; settlement_required: boolean }> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/cancel`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ confirm: true }),
+  });
+  return res.json();
+}
