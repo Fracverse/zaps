@@ -6,7 +6,7 @@
  * before submitting.  On success navigates to the new split's detail screen.
  */
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -23,6 +23,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { COLORS } from "../../src/constants/colors";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   createSplitPayment,
   type SplitMethod,
@@ -94,6 +95,16 @@ function ChipRow<T extends string>({
 
 export default function CreateSplitScreen() {
   const router = useRouter();
+
+  useEffect(() => {
+    AsyncStorage.getItem("split_onboarding_seen_v1")
+      .then((seen) => {
+        if (seen !== "true") {
+          router.push("/splits/onboarding");
+        }
+      })
+      .catch(() => {});
+  }, [router]);
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -208,7 +219,9 @@ export default function CreateSplitScreen() {
           <Ionicons name="arrow-back" size={24} color={COLORS.primary} />
         </TouchableOpacity>
         <Text style={styles.heading}>New Split Payment</Text>
-        <View style={{ width: 24 }} />
+        <TouchableOpacity onPress={() => router.push("/splits/onboarding")} accessibilityLabel="Open split payment guide">
+          <Ionicons name="help-circle-outline" size={24} color={COLORS.primary} />
+        </TouchableOpacity>
       </View>
 
       <KeyboardAvoidingView
