@@ -266,3 +266,90 @@ CREATE INDEX IF NOT EXISTS idx_circle_memberships_user_id
     ON circle_memberships(user_id);
 CREATE INDEX IF NOT EXISTS idx_circle_contributions_circle_id
     ON circle_contributions(circle_id);
+
+-- Split payments (issues #1321-#1324)
+CREATE TABLE IF NOT EXISTS split_payments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    creator_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    title VARCHAR(200) NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    total_amount BIGINT NOT NULL CHECK (total_amount > 0),
+    currency VARCHAR(10) NOT NULL DEFAULT 'NGN',
+    status VARCHAR(20) NOT NULL DEFAULT 'active'
+        CHECK (status IN ('draft', 'pending', 'active', 'completed', 'cancelled')),
+    deadline TIMESTAMP,
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+    cancelled_at TIMESTAMP,
+    cancelled_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    cancellation_reason TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS split_participants (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    UNIQUE (split_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS split_participant_events (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    action VARCHAR(20) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS split_payment_shares (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    assigned_amount BIGINT NOT NULL CHECK (assigned_amount > 0),
+    paid_amount BIGINT NOT NULL DEFAULT 0 CHECK (paid_amount >= 0),
+    outstanding_amount BIGINT NOT NULL CHECK (outstanding_amount >= 0),
+    status VARCHAR(20) NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'partial', 'paid')),
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    UNIQUE (split_id, user_id),
+    CONSTRAINT split_payment_shares_paid_consistency
+        CHECK (paid_amount + outstanding_amount = assigned_amount)
+);
+
+CREATE TABLE IF NOT EXISTS split_payment_installments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    share_id UUID NOT NULL REFERENCES split_payment_shares(id) ON DELETE CASCADE,
+    payer_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    amount BIGINT NOT NULL CHECK (amount > 0),
+    asset VARCHAR(20) NOT NULL,
+    tx_reference VARCHAR(128) NOT NULL UNIQUE,
+    idempotency_key VARCHAR(128),
+    status VARCHAR(20) NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'confirmed', 'failed')),
+    failure_reason TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    UNIQUE (share_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS split_payment_audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    action VARCHAR(50) NOT NULL,
+    old_values JSONB,
+    new_values JSONB,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_split_payments_creator ON split_payments(creator_id);
+CREATE INDEX IF NOT EXISTS idx_split_payments_status ON split_payments(status);
+CREATE INDEX IF NOT EXISTS idx_split_payment_shares_split ON split_payment_shares(split_id);
+CREATE INDEX IF NOT EXISTS idx_split_payment_shares_user ON split_payment_shares(user_id);
+CREATE INDEX IF NOT EXISTS idx_split_payment_installments_share ON split_payment_installments(share_id);
+CREATE INDEX IF NOT EXISTS idx_split_payment_installments_split ON split_payment_installments(split_id);
+CREATE INDEX IF NOT EXISTS idx_split_payment_audit_split ON split_payment_audit_logs(split_id, created_at DESC);
