@@ -6,7 +6,7 @@
  * before submitting.  On success navigates to the new split's detail screen.
  */
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -23,9 +23,12 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { COLORS } from "../../src/constants/colors";
+import { useNetworkStatus } from "../../src/hooks/useNetworkStatus";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   createSplitPayment,
   type SplitMethod,
+  type SplitPrivacyMode,
 } from "../../src/services/splitService";
 import CustomSplitAllocator from "../../src/components/CustomSplitAllocator";
 import EqualSplitReview from "../../src/components/EqualSplitReview";
@@ -94,6 +97,18 @@ function ChipRow<T extends string>({
 
 export default function CreateSplitScreen() {
   const router = useRouter();
+  const { isConnected } = useNetworkStatus();
+  const isOffline = isConnected === false;
+
+  useEffect(() => {
+    AsyncStorage.getItem("split_onboarding_seen_v1")
+      .then((seen) => {
+        if (seen !== "true") {
+          router.push("/splits/onboarding");
+        }
+      })
+      .catch(() => {});
+  }, [router]);
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -102,6 +117,13 @@ export default function CreateSplitScreen() {
   const [category, setCategory] = useState<string>(CATEGORIES[0]);
   const [deadline, setDeadline] = useState("");
   const [splitMethod, setSplitMethod] = useState<SplitMethod>("equal");
+
+  const PRIVACY_OPTIONS: { label: string; value: SplitPrivacyMode; hint: string }[] = [
+    { label: "Participants only", value: "participants_only", hint: "Only invited participants can view details." },
+    { label: "Creator & participants", value: "creator_and_participant", hint: "Creator and participants can view details." },
+    { label: "Shareable summary", value: "shareable_summary", hint: "Allows a summary link without sensitive financial details." },
+  ];
+  const [privacyMode, setPrivacyMode] = useState<SplitPrivacyMode>("participants_only");
   const [participantInput, setParticipantInput] = useState("");
   const [participants, setParticipants] = useState<
     Array<{ address: string; amount?: number }>
@@ -177,6 +199,7 @@ export default function CreateSplitScreen() {
         category,
         deadline: deadline.trim() || null,
         split_method: splitMethod,
+        privacy_mode: privacyMode,
         participants:
           splitMethod === "custom"
             ? participants.map((p) => ({
@@ -191,7 +214,10 @@ export default function CreateSplitScreen() {
             : participants,
       };
       const created = await createSplitPayment(payload);
-      router.replace(`/splits/${created.id}`);
+      Alert.alert("Split created", "Your split payment was created successfully.", [
+        { text: "View splits", onPress: () => router.replace("/splits") },
+        { text: "OK", onPress: () => router.back() },
+      ]);
     } catch {
       Alert.alert("Error", "Could not create the split payment. Try again.");
     } finally {
@@ -208,9 +234,16 @@ export default function CreateSplitScreen() {
           <Ionicons name="arrow-back" size={24} color={COLORS.primary} />
         </TouchableOpacity>
         <Text style={styles.heading}>New Split Payment</Text>
-        <View style={{ width: 24 }} />
+        <TouchableOpacity onPress={() => router.push("/splits/onboarding")} accessibilityLabel="Open split payment guide">
+          <Ionicons name="help-circle-outline" size={24} color={COLORS.primary} />
+        </TouchableOpacity>
       </View>
 
+      {isOffline ? (
+        <View style={styles.offlineBanner}>
+          <Text style={styles.offlineBannerText}>You are offline. You can review the form, but creating a split requires a connection.</Text>
+        </View>
+      ) : null}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -371,7 +404,26 @@ export default function CreateSplitScreen() {
               </>
             )}
 
-          {/* Submit */}
+            {/* Privacy */}
+          <FieldLabel text="Privacy" />
+          <View style={{ gap: 8, marginBottom: 12 }}>
+            {PRIVACY_OPTIONS.map((opt) => (
+              <TouchableOpacity
+                key={opt.value}
+                style={[styles.privacyOption, privacyMode === opt.value && styles.privacyOptionActive]}
+                onPress={() => setPrivacyMode(opt.value)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: privacyMode === opt.value }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.privacyLabel, privacyMode === opt.value && styles.privacyLabelActive]}>{opt.label}</Text>
+                  <Text style={styles.privacyHint}>{opt.hint}</Text>
+                </View>
+                {privacyMode === opt.value ? <Ionicons name="checkmark-circle" size={20} color={COLORS.primary} /> : null}
+              </TouchableOpacity>
+            ))}
+          </View>
+        {/* Submit */}
           <TouchableOpacity
             style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
             onPress={handleSubmit}
@@ -429,6 +481,21 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   inputError: { borderColor: "#C62828" },
+  privacyOption: {
+    borderWidth: 1,
+    borderColor: "#E2E6EA",
+    borderRadius: 12,
+    padding: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  privacyOptionActive: { borderColor: COLORS.primary, backgroundColor: "#F3F7FB" },
+  privacyLabel: { fontSize: 14, fontWeight: "600", color: COLORS.darkGray },
+  privacyLabelActive: { color: COLORS.primary },
+  privacyHint: { fontSize: 12, color: "#666", marginTop: 2 },
+  offlineBanner: { backgroundColor: "#FFF8E1", paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: "#F2E7B3" },
+  offlineBannerText: { color: "#7A5B00", fontSize: 12, lineHeight: 18 },
   errorText: {
     fontSize: 12,
     color: "#C62828",

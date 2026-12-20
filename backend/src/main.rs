@@ -366,11 +366,8 @@ async fn main() {
                     )
                     .with_state(api::push_notifications::PushState::new(pool.clone())),
             )
-            .nest("/api/circles", api::circle_routes(pool.clone()))
-            .nest(
-                "/api/splits",
-                api::split_payments::split_payment_routes(pool.clone()),
-            ),
+            .nest("/api/circles", api::circle_routes(pool.clone())),
+            .nest("/api/splits", api::split_routes(pool.clone())),
         pool.clone(),
         auth_cache.clone(),
         privy_jwks,
