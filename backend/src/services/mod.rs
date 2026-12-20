@@ -23,3 +23,7 @@ pub mod yield_calc;
 pub mod yield_service;
 pub mod split_participants;
 pub mod split_payments;
+pub mod split_stellar;
+pub mod split_verification;
+pub mod split_aggregation;
+pub mod split_receipts;
