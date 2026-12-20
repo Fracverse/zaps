@@ -31,7 +31,7 @@ pub use user as users;
 pub mod r#yield;
 pub mod split_events;
 pub mod split_payments;
-pub mod split_stellar;
+pub mod split_extended;
 
 // Re-export the middleware types used in main.rs so callers can import them
 // from `zaps_backend::api::*` without needing the full module path.
