@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::api::auth_middleware::AuthenticatedUser;
 use crate::services::split_payments::{
     self, InitiateSharePaymentRequest, ProcessInstallmentRequest, SplitPaymentError,
+    UpdateSplitPaymentRequest,
 };
 
 #[derive(Serialize)]
@@ -73,6 +74,20 @@ pub async fn process_installment(
     }
 }
 
+/// PATCH /api/splits/:id
+/// #1321 - Edit/modify an eligible split payment.
+pub async fn update_split_payment(
+    State(pool): State<PgPool>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(split_id): Path<Uuid>,
+    Json(req): Json<UpdateSplitPaymentRequest>,
+) -> Response {
+    match split_payments::update_split_payment(&pool, split_id, auth.id, req).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => map_err(e),
+    }
+}
+
 pub fn split_payment_routes(pool: PgPool) -> Router {
     Router::new()
         .route("/:id/pay", post(initiate_share_payment))
@@ -80,5 +95,6 @@ pub fn split_payment_routes(pool: PgPool) -> Router {
             "/:id/installments/:installment_id/process",
             post(process_installment),
         )
+        .route("/:id", patch(update_split_payment))
         .with_state(pool)
 }

@@ -353,3 +353,16 @@ CREATE INDEX IF NOT EXISTS idx_split_payment_shares_user ON split_payment_shares
 CREATE INDEX IF NOT EXISTS idx_split_payment_installments_share ON split_payment_installments(share_id);
 CREATE INDEX IF NOT EXISTS idx_split_payment_installments_split ON split_payment_installments(split_id);
 CREATE INDEX IF NOT EXISTS idx_split_payment_audit_split ON split_payment_audit_logs(split_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS split_payment_notifications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind VARCHAR(50) NOT NULL,
+    message TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    read_at TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_split_payment_notifications_user
+    ON split_payment_notifications(user_id, created_at DESC);

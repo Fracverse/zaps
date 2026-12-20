@@ -390,3 +390,322 @@ pub async fn process_installment(
         split_status,
     })
 }
+
+#[derive(Debug, Deserialize)]
+pub struct ShareAllocationInput {
+    pub user_id: Uuid,
+    pub assigned_amount: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateSplitPaymentRequest {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub deadline: Option<Option<NaiveDateTime>>,
+    /// When provided, replaces allocations for the listed users. Existing confirmed payments
+    /// are preserved; assignments cannot be reduced below already-paid amounts.
+    pub allocations: Option<Vec<ShareAllocationInput>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UpdateSplitPaymentResponse {
+    pub split: SplitPayment,
+    pub shares: Vec<SplitShare>,
+    pub changed_fields: Vec<String>,
+}
+
+async fn notify_split_participants(
+    tx: &mut Transaction<'_, Postgres>,
+    split_id: Uuid,
+    kind: &str,
+    message: &str,
+) -> Result<()> {
+    // Notify all current share holders.
+    let user_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM split_payment_shares WHERE split_id = $1",
+    )
+    .bind(split_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for uid in user_ids {
+        sqlx::query(
+            "INSERT INTO split_payment_notifications (split_id, user_id, kind, message) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(split_id)
+        .bind(uid)
+        .bind(kind)
+        .bind(message)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn audit_split_change(
+    tx: &mut Transaction<'_, Postgres>,
+    split_id: Uuid,
+    actor_id: Uuid,
+    action: &str,
+    old_values: serde_json::Value,
+    new_values: serde_json::Value,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO split_payment_audit_logs (split_id, actor_id, action, old_values, new_values)
+        VALUES ($1, $2, $3, $4, $5)
+        "#,
+    )
+    .bind(split_id)
+    .bind(actor_id)
+    .bind(action)
+    .bind(old_values)
+    .bind(new_values)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// #1321 - Edit/modify an eligible split payment.
+/// Only the creator may edit. Completed/cancelled splits cannot be edited.
+/// Existing confirmed payments are never altered; allocation reductions below paid amounts are rejected.
+pub async fn update_split_payment(
+    pool: &PgPool,
+    split_id: Uuid,
+    actor_id: Uuid,
+    req: UpdateSplitPaymentRequest,
+) -> Result<UpdateSplitPaymentResponse> {
+    let mut tx = pool.begin().await?;
+    let split = sqlx::query_as::<_, SplitPayment>(
+        "SELECT * FROM split_payments WHERE id = $1 FOR UPDATE",
+    )
+    .bind(split_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(SplitPaymentError::SplitNotFound)?;
+
+    if split.creator_id != actor_id {
+        return Err(SplitPaymentError::NotCreator);
+    }
+    if !["draft", "pending", "active"].contains(&split.status.as_str()) {
+        return Err(SplitPaymentError::SplitNotEditable);
+    }
+
+    let mut changed_fields: Vec<String> = Vec::new();
+    let mut new_title = split.title.clone();
+    let mut new_description = split.description.clone();
+    let mut new_deadline = split.deadline;
+    let mut new_total = split.total_amount;
+
+    if let Some(title) = req.title.as_ref() {
+        let trimmed = title.trim();
+        if trimmed.is_empty() || trimmed.len() > 200 {
+            return Err(SplitPaymentError::InvalidField("invalid_title"));
+        }
+        if trimmed != split.title {
+            new_title = trimmed.to_string();
+            changed_fields.push("title".to_string());
+        }
+    }
+    if let Some(description) = req.description.as_ref() {
+        if description != &split.description {
+            new_description = description.clone();
+            changed_fields.push("description".to_string());
+        }
+    }
+    if let Some(deadline) = req.deadline.clone() {
+        if deadline != split.deadline {
+            new_deadline = deadline;
+            changed_fields.push("deadline".to_string());
+        }
+    }
+
+    // Apply allocation changes safely.
+    if let Some(allocations) = req.allocations.as_ref() {
+        if allocations.is_empty() {
+            return Err(SplitPaymentError::InvalidField("allocations_required"));
+        }
+        // Validate no duplicate users and positive amounts.
+        let mut seen = std::collections::HashSet::new();
+        for a in allocations {
+            if !seen.insert(a.user_id) {
+                return Err(SplitPaymentError::InvalidField("duplicate_allocation_user"));
+            }
+            if a.assigned_amount <= 0 {
+                return Err(SplitPaymentError::InvalidAmount);
+            }
+        }
+
+        // Lock existing shares.
+        let existing_shares = sqlx::query_as::<_, SplitShare>(
+            "SELECT * FROM split_payment_shares WHERE split_id = $1 FOR UPDATE",
+        )
+        .bind(split_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        let existing_map: std::collections::HashMap<Uuid, SplitShare> =
+            existing_shares.iter().cloned().map(|s| (s.user_id, s)).collect();
+
+        // Reject removals/changes that would silently alter existing confirmed payments.
+        for (user_id, old_share) in &existing_map {
+            match allocations.iter().find(|a| &a.user_id == user_id) {
+                None => {
+                    if old_share.paid_amount > 0 {
+                        return Err(SplitPaymentError::InvalidField(
+                            "cannot_remove_share_with_payments",
+                        ));
+                    }
+                }
+                Some(new_alloc) => {
+                    if new_alloc.assigned_amount < old_share.paid_amount {
+                        // Would silently alter/invalidate confirmed payments.
+                        return Err(SplitPaymentError::InvalidField(
+                            "cannot_reduce_below_paid_amount",
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Upsert allocations.
+        for alloc in allocations {
+            if let Some(old) = existing_map.get(&alloc.user_id) {
+                if alloc.assigned_amount != old.assigned_amount {
+                    let new_outstanding = alloc.assigned_amount - old.paid_amount;
+                    let new_status = if new_outstanding == 0 { "paid" } else if old.paid_amount > 0 { "partial" } else { "pending" };
+                    sqlx::query(
+                        r#"
+                        UPDATE split_payment_shares
+                        SET assigned_amount = $2, outstanding_amount = $3, status = $4, updated_at = NOW()
+                        WHERE id = $1
+                        "#,
+                    )
+                    .bind(old.id)
+                    .bind(alloc.assigned_amount)
+                    .bind(new_outstanding)
+                    .bind(new_status)
+                    .execute(&mut **tx)
+                    .await?;
+                }
+            } else {
+                // New participant share. Also ensure participant row exists.
+                sqlx::query(
+                    "INSERT INTO split_participants (split_id, user_id) VALUES ($1, $2) ON CONFLICT (split_id, user_id) DO NOTHING",
+                )
+                .bind(split_id)
+                .bind(alloc.user_id)
+                .execute(&mut **tx)
+                .await?;
+                sqlx::query(
+                    r#"
+                    INSERT INTO split_payment_shares (split_id, user_id, assigned_amount, paid_amount, outstanding_amount, status)
+                    VALUES ($1, $2, $3, 0, $3, 'pending')
+                    "#,
+                )
+                .bind(split_id)
+                .bind(alloc.user_id)
+                .bind(alloc.assigned_amount)
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
+
+        // Remove shares with no payments that were omitted.
+        for (user_id, old_share) in &existing_map {
+            if !allocations.iter().any(|a| &a.user_id == *user_id) && old_share.paid_amount == 0 {
+                sqlx::query("DELETE FROM split_payment_shares WHERE id = $1")
+                    .bind(old_share.id)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+        }
+
+        let new_total_calc: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(assigned_amount), 0) FROM split_payment_shares WHERE split_id = $1",
+        )
+        .bind(split_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if new_total_calc <= 0 {
+            return Err(SplitPaymentError::InvalidField("total_amount_must_be_positive"));
+        }
+        if new_total_calc != split.total_amount {
+            new_total = new_total_calc;
+            changed_fields.push("allocations".to_string());
+            changed_fields.push("total_amount".to_string());
+        } else {
+            // allocations may have changed even if total stayed same
+            changed_fields.push("allocations".to_string());
+        }
+    }
+
+    if changed_fields.is_empty() {
+        let shares = sqlx::query_as::<_, SplitShare>(
+            "SELECT * FROM split_payment_shares WHERE split_id = $1 ORDER BY created_at ASC",
+        )
+        .bind(split_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(UpdateSplitPaymentResponse { split, shares, changed_fields });
+    }
+
+    // Version bump + audit record (prevents silent changes).
+    let old_values = serde_json::json!({
+        "title": split.title,
+        "description": split.description,
+        "deadline": split.deadline,
+        "total_amount": split.total_amount,
+        "version": split.version,
+    });
+    let new_values = serde_json::json!({
+        "title": new_title,
+        "description": new_description,
+        "deadline": new_deadline,
+        "total_amount": new_total,
+        "version": split.version + 1,
+        "changed_fields": changed_fields,
+    });
+
+    let updated = sqlx::query_as::<_, SplitPayment>(
+        r#"
+        UPDATE split_payments
+        SET title = $2,
+            description = $3,
+            deadline = $4,
+            total_amount = $5,
+            version = version + 1,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING *
+        "#,
+    )
+    .bind(split_id)
+    .bind(&new_title)
+    .bind(&new_description)
+    .bind(new_deadline)
+    .bind(new_total)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    audit_split_change(&mut tx, split_id, actor_id, "split_updated", old_values, new_values).await?;
+
+    let msg = format!(
+        "Split payment \"{}\" was updated (v{}). Please review the latest details.",
+        updated.title, updated.version
+    );
+    notify_split_participants(&mut tx, split_id, "split_updated", &msg).await?;
+
+    let shares = sqlx::query_as::<_, SplitShare>(
+        "SELECT * FROM split_payment_shares WHERE split_id = $1 ORDER BY created_at ASC",
+    )
+    .bind(split_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(UpdateSplitPaymentResponse {
+        split: updated,
+        shares,
+        changed_fields,
+    })
+}
