@@ -242,3 +242,49 @@ export async function createSplitShareLink(
   });
   return res.json();
 }
+
+// ── Refunds (#1300) ───────────────────────────────────────────────────────────
+
+export type RefundStatus =
+  | "not_eligible"
+  | "eligible"
+  | "pending"
+  | "processing"
+  | "completed"
+  | "failed";
+
+export interface SplitRefund {
+  id?: string;
+  split_id: string;
+  eligible: boolean;
+  can_initiate: boolean;
+  reason?: string;
+  amount: number;
+  asset: string;
+  recipient_address?: string;
+  recipient_username?: string;
+  status: RefundStatus;
+  transaction_reference?: string | null;
+  blockchain_reference?: string | null;
+  requested_at?: string | null;
+  completed_at?: string | null;
+}
+
+export async function fetchSplitRefund(splitId: string): Promise<SplitRefund> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/refund`, {
+    headers,
+  });
+  return res.json();
+}
+
+export async function initiateSplitRefund(
+  splitId: string
+): Promise<SplitRefund> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/refund`, {
+    method: "POST",
+    headers,
+  });
+  return res.json();
+}

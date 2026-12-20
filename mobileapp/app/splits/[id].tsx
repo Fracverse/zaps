@@ -28,9 +28,12 @@ import {
   cancelSplitPayment,
   createSplitShareLink,
   fetchSplitById,
+  fetchSplitRefund,
   getSplitCancellationPreview,
+  initiateSplitRefund,
   type SplitCancellationPreview,
   type SplitPayment,
+  type SplitRefund,
 } from "../../src/services/splitService";
 import {
   contributionPaymentStatus,
@@ -59,6 +62,9 @@ export default function SplitDetails() {
   const [cancelPreview, setCancelPreview] = useState<SplitCancellationPreview | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [refund, setRefund] = useState<SplitRefund | null>(null);
+  const [refundLoading, setRefundLoading] = useState(false);
+  const [refundActionLoading, setRefundActionLoading] = useState(false);
 
   const load = useCallback(async (isRefresh = false) => {
     if (!id) return;
@@ -75,6 +81,16 @@ export default function SplitDetails() {
         // No permission or not cancellable; hide cancel action.
         setCancelPreview(null);
       }
+      try {
+        setRefundLoading(true);
+        const refundResult = await fetchSplitRefund(id);
+        setRefund(refundResult);
+      } catch {
+        // Refund may not apply or user may not be authorized to view.
+        setRefund(null);
+      } finally {
+        setRefundLoading(false);
+      }
     } catch (e) {
       setSplit(null);
       setCancelPreview(null);
@@ -89,6 +105,55 @@ export default function SplitDetails() {
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
+
+  async function onInitiateRefund() {
+    if (!split || !refund || refundActionLoading) return;
+    if (!refund.eligible || !refund.can_initiate) return;
+    if (["pending", "processing", "completed"].includes(refund.status)) return;
+
+    Alert.alert(
+      "Initiate refund",
+      `Refund ${fmt(refund.amount, refund.asset)} to ${refund.recipient_username || refund.recipient_address || "the recipient"}?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Initiate refund",
+          onPress: async () => {
+            setRefundActionLoading(true);
+            try {
+              const updated = await initiateSplitRefund(split.id);
+              setRefund(updated);
+              Alert.alert(
+                "Refund updated",
+                updated.status === "completed"
+                  ? "Refund completed."
+                  : "Refund request submitted."
+              );
+            } catch (e) {
+              const msg = e instanceof Error ? e.message : "";
+              Alert.alert(
+                "Could not initiate refund",
+                /HTTP 40[13]/.test(msg)
+                  ? "You are not authorized to initiate this refund."
+                  : /duplicate|already/i.test(msg)
+                    ? "A refund request already exists for this split."
+                    : "The refund could not be initiated. Please try again."
+              );
+              // Refresh to reflect current server state (prevents duplicate requests).
+              try {
+                const latest = await fetchSplitRefund(split.id);
+                setRefund(latest);
+              } catch {
+                // keep existing state
+              }
+            } finally {
+              setRefundActionLoading(false);
+            }
+          },
+        },
+      ]
+    );
+  }
 
   async function onShare() {
     if (!split || sharing) return;
@@ -294,6 +359,60 @@ export default function SplitDetails() {
               </TouchableOpacity>
             )}
 
+            {(refundLoading || refund) && (
+            <View style={styles.refundSection}>
+              <Text style={styles.section}>Refund</Text>
+              {refundLoading ? (
+                <ActivityIndicator size="small" color={COLORS.primary} />
+              ) : refund ? (
+                <View style={styles.card}>
+                  <Row label="Eligibility" value={refund.eligible ? "Eligible" : "Not eligible"} />
+                  <Row label="Amount" value={fmt(refund.amount, refund.asset || split.asset)} />
+                  <Row
+                    label="Recipient"
+                    value={refund.recipient_username || refund.recipient_address || "—"}
+                  />
+                  <Row label="Status" value={refund.status} />
+                  {!!refund.reason && <Row label="Reason" value={refund.reason ?? ""} />}
+                  {!!refund.transaction_reference && (
+                    <Row label="Transaction ref" value={refund.transaction_reference} />
+                  )}
+                  {!!refund.blockchain_reference && (
+                    <Row label="Blockchain ref" value={refund.blockchain_reference} />
+                  )}
+                  {refund.status === "completed" && !refund.blockchain_reference && (
+                    <Text style={styles.cancelHint}>Blockchain reference pending.</Text>
+                  )}
+                  {refund.eligible && refund.can_initiate && !["pending", "processing", "completed"].includes(refund.status) ? (
+                    <TouchableOpacity
+                      style={[styles.refundBtn, refundActionLoading && styles.btnDisabled]}
+                      onPress={onInitiateRefund}
+                      disabled={refundActionLoading}
+                    >
+                      {refundActionLoading ? (
+                        <ActivityIndicator color={COLORS.white} />
+                      ) : (
+                        <Text style={styles.payText}>Initiate refund</Text>
+                      )}
+                    </TouchableOpacity>
+                  ) : null}
+                  {refund.eligible && !refund.can_initiate && (
+                    <Text style={styles.cancelHint}>
+                      You are not authorized to initiate this refund.
+                    </Text>
+                  )}
+                  {["pending", "processing"].includes(refund.status) && (
+                    <Text style={styles.cancelHint}>
+                      A refund request is already in progress. Duplicate requests are disabled.
+                    </Text>
+                  )}
+                  {refund.status === "completed" && (
+                    <Text style={styles.cancelHint}>Refund completed.</Text>
+                  )}
+                </View>
+              )}
+            </View>
+
             {canCancel && (
               <View style={styles.cancelSection}>
                 <Text style={styles.section}>Cancel split</Text>
@@ -379,4 +498,12 @@ const styles = StyleSheet.create({
   },
   cancelBtnText: { color: COLORS.white, fontWeight: "700", fontSize: 15 },
   btnDisabled: { opacity: 0.6 },
+  refundSection: { marginTop: 8, gap: 8 },
+  refundBtn: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 12,
+    padding: 14,
+    alignItems: "center",
+    marginTop: 8,
+  },
 });
