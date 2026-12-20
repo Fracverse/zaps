@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::api::auth_middleware::AuthenticatedUser;
 use crate::services::split_payments::{
-    self, InitiateSharePaymentRequest, SplitPaymentError,
+    self, InitiateSharePaymentRequest, ProcessInstallmentRequest, SplitPaymentError,
 };
 
 #[derive(Serialize)]
@@ -59,8 +59,26 @@ pub async fn initiate_share_payment(
     }
 }
 
+/// POST /api/splits/:id/installments/:installment_id/process
+/// #1324 - Confirm or fail a pending installment (partial payment processing).
+pub async fn process_installment(
+    State(pool): State<PgPool>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path((split_id, installment_id)): Path<(Uuid, Uuid)>,
+    Json(req): Json<ProcessInstallmentRequest>,
+) -> Response {
+    match split_payments::process_installment(&pool, split_id, installment_id, auth.id, req).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => map_err(e),
+    }
+}
+
 pub fn split_payment_routes(pool: PgPool) -> Router {
     Router::new()
         .route("/:id/pay", post(initiate_share_payment))
+        .route(
+            "/:id/installments/:installment_id/process",
+            post(process_installment),
+        )
         .with_state(pool)
 }

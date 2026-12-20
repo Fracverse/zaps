@@ -215,3 +215,178 @@ pub async fn initiate_share_payment(
     tx.commit().await?;
     Ok(InitiateSharePaymentResponse { installment, share })
 }
+
+#[derive(Debug, Deserialize)]
+pub struct ProcessInstallmentRequest {
+    /// "confirmed" or "failed"
+    pub status: String,
+    pub failure_reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProcessInstallmentResponse {
+    pub installment: Installment,
+    pub share: SplitShare,
+    pub split_status: String,
+}
+
+fn ensure_can_process(split: &SplitPayment) -> Result<()> {
+    if split.status == "cancelled" {
+        return Err(SplitPaymentError::NotEligible("split_cancelled"));
+    }
+    Ok(())
+}
+
+/// #1324 - Process a pending installment (confirm or fail).
+/// - Confirmed installments reduce outstanding balance and accumulate paid amount.
+/// - Failed installments do not reduce outstanding balances.
+/// - Full payment status is assigned only when the share is fully settled.
+pub async fn process_installment(
+    pool: &PgPool,
+    split_id: Uuid,
+    installment_id: Uuid,
+    actor_id: Uuid,
+    req: ProcessInstallmentRequest,
+) -> Result<ProcessInstallmentResponse> {
+    let outcome = req.status.trim().to_lowercase();
+    if outcome != "confirmed" && outcome != "failed" {
+        return Err(SplitPaymentError::InvalidField("invalid_status"));
+    }
+    if outcome == "failed" && req.failure_reason.as_deref().unwrap_or("").trim().is_empty() {
+        return Err(SplitPaymentError::InvalidField("failure_reason_required"));
+    }
+
+    let mut tx = pool.begin().await?;
+    let split = sqlx::query_as::<_, SplitPayment>(
+        "SELECT * FROM split_payments WHERE id = $1 FOR UPDATE",
+    )
+    .bind(split_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(SplitPaymentError::SplitNotFound)?;
+    ensure_can_process(&split)?;
+
+    let installment = sqlx::query_as::<_, Installment>(
+        "SELECT * FROM split_payment_installments WHERE id = $1 AND split_id = $2 FOR UPDATE",
+    )
+    .bind(installment_id)
+    .bind(split_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(SplitPaymentError::NotEligible("installment_not_found"))?;
+
+    // Only the payer or the split creator can record the outcome (service/system hook).
+    if actor_id != installment.payer_id && actor_id != split.creator_id {
+        return Err(SplitPaymentError::NotParticipant);
+    }
+
+    if installment.status != "pending" {
+        // Idempotent: return current state without double-applying.
+        let share = sqlx::query_as::<_, SplitShare>(
+            "SELECT * FROM split_payment_shares WHERE id = $1",
+        )
+        .bind(installment.share_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(ProcessInstallmentResponse {
+            installment,
+            share,
+            split_status: split.status,
+        });
+    }
+
+    let share = sqlx::query_as::<_, SplitShare>(
+        "SELECT * FROM split_payment_shares WHERE id = $1 FOR UPDATE",
+    )
+    .bind(installment.share_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let updated_installment = if outcome == "confirmed" {
+        // Guard against overpayment at confirmation time as well.
+        if installment.amount > share.outstanding_amount {
+            return Err(SplitPaymentError::AmountExceedsOutstanding);
+        }
+        sqlx::query_as::<_, Installment>(
+            r#"
+            UPDATE split_payment_installments
+            SET status = 'confirmed', failure_reason = NULL, updated_at = NOW()
+            WHERE id = $1
+            RETURNING *
+            "#,
+        )
+        .bind(installment.id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_as::<_, Installment>(
+            r#"
+            UPDATE split_payment_installments
+            SET status = 'failed', failure_reason = $2, updated_at = NOW()
+            WHERE id = $1
+            RETURNING *
+            "#,
+        )
+        .bind(installment.id)
+        .bind(req.failure_reason.as_deref())
+        .fetch_one(&mut *tx)
+        .await?
+    };
+
+    // Only confirmed installments affect balances. Failed ones leave balances unchanged.
+    let updated_share = if outcome == "confirmed" {
+        let new_paid = share.paid_amount + installment.amount;
+        let new_outstanding = share.assigned_amount - new_paid;
+        let new_status = if new_outstanding == 0 { "paid" } else { "partial" };
+        sqlx::query_as::<_, SplitShare>(
+            r#"
+            UPDATE split_payment_shares
+            SET paid_amount = $2,
+                outstanding_amount = $3,
+                status = $4,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING *
+            "#,
+        )
+        .bind(share.id)
+        .bind(new_paid)
+        .bind(new_outstanding)
+        .bind(new_status)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        share
+    };
+
+    // Mark the split completed only when every share is fully settled.
+    let all_settled: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+            SELECT 1 FROM split_payment_shares
+            WHERE split_id = $1 AND status <> 'paid'
+        )",
+    )
+    .bind(split_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let split_status = if all_settled {
+        sqlx::query_scalar::<_, String>(
+            "UPDATE split_payments SET status = 'completed', updated_at = NOW() WHERE id = $1 RETURNING status",
+        )
+        .bind(split_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        // If it was previously completed (shouldn't happen) keep consistent; otherwise preserve active/pending.
+        split.status.clone()
+    };
+
+    tx.commit().await?;
+    Ok(ProcessInstallmentResponse {
+        installment: updated_installment,
+        share: updated_share,
+        split_status,
+    })
+}
