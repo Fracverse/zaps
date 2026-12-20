@@ -221,3 +221,24 @@ export async function cancelSplitPayment(
   });
   return res.json();
 }
+
+// ── Sharing (#1303) ───────────────────────────────────────────────────────────
+
+export interface SplitShareLink {
+  split_id: string;
+  invite_url: string;
+  expires_at?: string | null;
+  is_expired?: boolean;
+}
+
+/** Create/fetch a secure invitation link for a split (no private amounts exposed). */
+export async function createSplitShareLink(
+  splitId: string
+): Promise<SplitShareLink> {
+  const headers = await authHeaders();
+  const res = await fetchWithRetry(`${API_BASE}/api/splits/${splitId}/share-link`, {
+    method: "POST",
+    headers,
+  });
+  return res.json();
+}

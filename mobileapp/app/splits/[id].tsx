@@ -13,6 +13,7 @@ import {
   Alert,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -20,9 +21,12 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import * as Clipboard from "expo-clipboard";
+import { Ionicons } from "@expo/vector-icons";
 import { COLORS } from "../../src/constants/colors";
 import {
   cancelSplitPayment,
+  createSplitShareLink,
   fetchSplitById,
   getSplitCancellationPreview,
   type SplitCancellationPreview,
@@ -54,6 +58,7 @@ export default function SplitDetails() {
   const [error, setError] = useState("");
   const [cancelPreview, setCancelPreview] = useState<SplitCancellationPreview | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [sharing, setSharing] = useState(false);
 
   const load = useCallback(async (isRefresh = false) => {
     if (!id) return;
@@ -84,6 +89,49 @@ export default function SplitDetails() {
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
+
+  async function onShare() {
+    if (!split || sharing) return;
+    setSharing(true);
+    try {
+      const link = await createSplitShareLink(split.id);
+      if (link.is_expired || (link.expires_at && new Date(link.expires_at).getTime() < Date.now())) {
+        Alert.alert("Invitation expired", "This invitation link has expired. Generate a new link to share.");
+        return;
+      }
+      const url = link.invite_url;
+      Alert.alert("Share split", "Share an invitation link. The link does not expose private payment details.", [
+        {
+          text: "Copy link",
+          onPress: async () => {
+            await Clipboard.setStringAsync(url);
+            Alert.alert("Link copied", "Invitation link copied to clipboard.");
+          },
+        },
+        {
+          text: "Share",
+          onPress: async () => {
+            await Share.share({
+              message: `Join my split payment "${split.title}" on Zaps: ${url}`,
+              url,
+              title: "Split payment invitation",
+            });
+          },
+        },
+        { text: "Close", style: "cancel" },
+      ]);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      Alert.alert(
+        "Could not share split",
+        /expired/i.test(msg)
+          ? "This invitation link has expired. Please try again to generate a new one."
+          : "Unable to create a share link. Please try again."
+      );
+    } finally {
+      setSharing(false);
+    }
+  }
 
   async function onCancel() {
     if (!split || !cancelPreview?.can_cancel || cancelling) return;
@@ -161,9 +209,25 @@ export default function SplitDetails() {
           <Text style={styles.error}>{error || "Split not found."}</Text>
         ) : (
           <>
-            <Text style={styles.title}>{split.title}</Text>
-            {!!split.description && <Text style={styles.sub}>{split.description}</Text>}
-            <Text style={styles.sub}>Created by {split.creator_username}</Text>
+            <View style={styles.titleRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.title}>{split.title}</Text>
+                {!!split.description && <Text style={styles.sub}>{split.description}</Text>}
+                <Text style={styles.sub}>Created by {split.creator_username}</Text>
+              </View>
+              <TouchableOpacity
+                style={styles.shareBtn}
+                onPress={onShare}
+                disabled={sharing}
+                accessibilityLabel="Share split payment"
+              >
+                {sharing ? (
+                  <ActivityIndicator size="small" color={COLORS.primary} />
+                ) : (
+                  <Ionicons name="share-outline" size={22} color={COLORS.primary} />
+                )}
+              </TouchableOpacity>
+            </View>
 
             <View style={styles.card}>
               <Row label="Total bill" value={fmt(split.total_amount, split.asset)} />
@@ -271,6 +335,15 @@ const styles = StyleSheet.create({
   scroll: { padding: 20, gap: 8 },
   title: { fontSize: 22, fontWeight: "700", color: COLORS.primary },
   sub: { fontSize: 14, color: "#666" },
+  titleRow: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
+  shareBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: COLORS.gray,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   card: { backgroundColor: COLORS.gray, borderRadius: 12, padding: 16, marginTop: 12, gap: 8 },
   row: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 4 },
   participantCard: {
