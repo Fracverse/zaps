@@ -293,7 +293,13 @@ impl SplitManagerContract {
             return Err(Error::InvalidContribution);
         }
         let allocation = Self::get_allocation(env.clone(), split_id, payer.clone())?;
-        if amount != allocation {
+        let paid: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Paid(split_id, payer.clone()))
+            .unwrap_or(0);
+        let outstanding = allocation.checked_sub(paid).ok_or(Error::Overflow)?;
+        if amount > outstanding {
             return Err(Error::InvalidContribution);
         }
 
@@ -302,11 +308,31 @@ impl SplitManagerContract {
             Ok(Ok(())) => {}
             _ => return Err(Error::TransferFailed),
         }
+        let new_paid = paid.checked_add(amount).ok_or(Error::Overflow)?;
+        env.storage()
+            .persistent()
+            .set(&DataKey::Paid(split_id, payer.clone()), &new_paid);
         env.events().publish(
             (Symbol::new(&env, "contribution_made"), split_id, payer),
             amount,
         );
         Ok(())
+    }
+
+    /// Amount already contributed by a participant for a split.
+    pub fn paid(env: Env, split_id: u64, participant: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Paid(split_id, participant))
+            .unwrap_or(0)
+    }
+
+    /// Amount still owed by a participant for a split.
+    pub fn outstanding(env: Env, split_id: u64, participant: Address) -> Result<i128, Error> {
+        let allocation = Self::get_allocation(env.clone(), split_id, participant.clone())?;
+        allocation
+            .checked_sub(Self::paid(env, split_id, participant))
+            .ok_or(Error::Overflow)
     }
 }
 
