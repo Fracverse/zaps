@@ -348,6 +348,40 @@ impl SplitManagerContract {
         Ok(())
     }
 
+    /// Transition an incomplete split to Expired after its deadline. This is
+    /// deliberately permissionless so a contract cannot depend on a keeper.
+    pub fn expire(env: Env, split_id: u64) -> Result<(), Error> {
+        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        let deadline = split.deadline.ok_or(Error::InvalidDeadline)?;
+        if env.ledger().timestamp() <= deadline || split.status != SplitStatus::Active {
+            return Err(Error::InvalidStatus);
+        }
+        split.status = SplitStatus::Expired;
+        put(&env, &DataKey::Split(split_id), &split);
+        env.events().publish((Symbol::new(&env, "split_expired"), split_id), deadline);
+        Ok(())
+    }
+
+    /// Mark a participant's contribution as refunded. The escrow contract
+    /// performs the actual transfer and enforces that the manager authorized it.
+    pub fn refund(env: Env, split_id: u64, payer: Address) -> Result<i128, Error> {
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if !matches!(split.status, SplitStatus::Cancelled | SplitStatus::Expired) {
+            return Err(Error::InvalidStatus);
+        }
+        let amount = read::<i128>(&env, &DataKey::Paid(split_id, payer.clone())).unwrap_or(0);
+        if amount <= 0 || env.storage().persistent().has(&DataKey::Refunded(split_id, payer.clone())) {
+            return Err(Error::AlreadyRefunded);
+        }
+        put(&env, &DataKey::Refunded(split_id, payer.clone()), &true);
+        env.events().publish((Symbol::new(&env, "refund_executed"), split_id, payer), amount);
+        Ok(amount)
+    }
+
+    pub fn paid(env: Env, split_id: u64, payer: Address) -> i128 {
+        read::<i128>(&env, &DataKey::Paid(split_id, payer)).unwrap_or(0)
+    }
+
     // ── Queries ───────────────────────────────────────────────────────────
 
     pub fn get_split(env: Env, split_id: u64) -> Result<Split, Error> {
