@@ -372,6 +372,25 @@ function CirclePreviewScreen() {
 
             <TouchableOpacity
               accessibilityRole="button"
+              accessibilityLabel="View circle members"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/members`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="people-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Members</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              accessibilityRole="button"
               accessibilityLabel="Contribute to circle"
               onPress={() =>
                 router.push({
