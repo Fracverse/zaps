@@ -143,6 +143,12 @@ export default function SettingsScreen() {
             onPress={() => router.push("/appearance")}
           />
           <SettingsItem
+            icon="people-outline"
+            label="Circles guide"
+            sublabel="How circles, contributions and payouts work"
+            onPress={() => router.push("/circles/onboarding")}
+          />
+          <SettingsItem
             icon="help-circle-outline"
             label="Help & Support"
             sublabel="Reach out for assistance"
