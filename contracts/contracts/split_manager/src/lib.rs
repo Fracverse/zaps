@@ -51,6 +51,8 @@ pub enum Error {
     DuplicateSplit = 11,
     SplitNotFound = 12,
     ParticipantNotFound = 13,
+    Unauthorized = 14,
+    InvalidStatus = 15,
 }
 
 #[contracttype]
@@ -223,6 +225,22 @@ impl SplitManagerContract {
 
     pub fn get_split(env: Env, split_id: u64) -> Result<Split, Error> {
         read(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)
+    }
+
+    /// Cancel an open split. Only its creator may do so; the record and its
+    /// allocations remain intact so escrow refunds can still be audited.
+    pub fn cancel(env: Env, split_id: u64, creator: Address) -> Result<(), Error> {
+        let mut split: Split = read(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator { return Err(Error::Unauthorized); }
+        creator.require_auth();
+        match split.status {
+            SplitStatus::Active | SplitStatus::Funded => {}
+            _ => return Err(Error::InvalidStatus),
+        }
+        split.status = SplitStatus::Cancelled;
+        put(&env, &DataKey::Split(split_id), &split);
+        env.events().publish((Symbol::new(&env, "split_cancelled"), split_id, creator), split);
+        Ok(())
     }
 
     /// Every participant's share, in the order the creator listed them.
