@@ -11,7 +11,12 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { Button } from "../../src/components/Button";
+import { CircleSavingsProgress } from "../../src/components/CircleSavingsProgress";
 import { COLORS } from "../../src/constants/colors";
+import {
+  getCircleOnboardingStatus,
+  setCircleOnboardingStatus,
+} from "../../src/services/circleOnboarding";
 import {
   CircleServiceError,
   fetchCirclePreview,
@@ -39,6 +44,23 @@ function CirclePreviewScreen() {
   const [error, setError] = useState("");
   const [unauthorized, setUnauthorized] = useState(false);
   const [joinError, setJoinError] = useState("");
+  // First-run invitation to the circles guide. Never blocks the screen.
+  const [showIntro, setShowIntro] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getCircleOnboardingStatus().then((status) => {
+      if (active) setShowIntro(status === null);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const dismissIntro = () => {
+    setShowIntro(false);
+    void setCircleOnboardingStatus("skipped");
+  };
 
   const loadCircle = useCallback(async () => {
     const currentRequestId = ++requestId.current;
@@ -185,8 +207,49 @@ function CirclePreviewScreen() {
           <Ionicons name="arrow-back" size={22} color={COLORS.primary} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Circle details</Text>
-        <View style={styles.headerSpacer} />
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Open circle notifications"
+          onPress={() => router.push("/circles/notifications")}
+          style={styles.headerActionButton}
+        >
+          <Ionicons
+            name="notifications-outline"
+            size={22}
+            color={COLORS.primary}
+          />
+        </TouchableOpacity>
       </View>
+
+      {showIntro ? (
+        <View style={styles.introBanner} accessibilityRole="summary">
+          <Text style={styles.introTitle}>New to circles?</Text>
+          <Text style={styles.introBody}>
+            Take a short guide to how circles, contributions and payouts work.
+          </Text>
+          <View style={styles.introActions}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Not now, dismiss circles guide"
+              onPress={dismissIntro}
+              style={styles.introSecondary}
+            >
+              <Text style={styles.introSecondaryText}>Not now</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Show me the circles guide"
+              onPress={() => {
+                dismissIntro();
+                router.push("/circles/onboarding");
+              }}
+              style={styles.introPrimary}
+            >
+              <Text style={styles.introPrimaryText}>Show me</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
 
       <ScrollView
         contentContainerStyle={styles.content}
@@ -236,25 +299,11 @@ function CirclePreviewScreen() {
 
         <View style={styles.card}>
           <SectionTitle icon="trending-up-outline" title="Current progress" />
-          <View style={styles.amountRow}>
-            <Text style={styles.progressAmount}>
-              {formatAmount(circle.progress_amount, circle.currency)}
-            </Text>
-            <Text style={styles.goalAmount}>
-              of {formatAmount(circle.goal_amount, circle.currency)}
-            </Text>
-          </View>
-          <View
-            accessibilityRole="progressbar"
-            accessibilityLabel="Circle savings progress"
-            accessibilityValue={{ min: 0, max: 100, now: progress }}
-            style={styles.progressTrack}
-          >
-            <View style={[styles.progressFill, { width: `${progress}%` }]} />
-          </View>
-          <Text style={styles.progressCaption}>
-            {progress.toFixed(0)}% of goal
-          </Text>
+          <CircleSavingsProgress
+            progressAmount={circle.progress_amount}
+            goalAmount={circle.goal_amount}
+            currency={circle.currency}
+          />
         </View>
 
         <View style={styles.card}>
@@ -299,6 +348,169 @@ function CirclePreviewScreen() {
           </View>
         ) : null}
 
+        {/* Circle Action Buttons */}
+        {circle.is_member && (
+          <View style={styles.actionButtonsContainer}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="View circle activity"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/activity`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="list-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Activity</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Contribute to circle"
+              onPress={() =>
+                router.push({
+                  pathname: `/circles/${encodeURIComponent(circleId)}/contribute`,
+                  params: {
+                    name: circle.name,
+                    currency: circle.currency,
+                  },
+                })
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="wallet-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Contribute</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="View contribution rules"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/rules`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="document-text-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Rules</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Request circle payout"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/payout-request`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="arrow-up-circle-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Request Payout</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="View circle payout history"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/payout-history`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="receipt-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Payouts</Text>
+            </TouchableOpacity>
+
+            {circle.role === "ADMIN" && (
+              <>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Manage membership requests"
+                  onPress={() =>
+                    router.push(
+                      `/circles/${encodeURIComponent(circleId)}/membership-requests`
+                    )
+                  }
+                  style={styles.actionButton}
+                >
+                  <Ionicons
+                    name="person-add-outline"
+                    size={20}
+                    color={COLORS.primary}
+                    accessibilityHidden={true}
+                  />
+                  <Text style={styles.actionButtonText}>Requests</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Circle settings"
+                  onPress={() =>
+                    router.push(
+                      `/circles/${encodeURIComponent(circleId)}/settings`
+                    )
+                  }
+                  style={styles.actionButton}
+                >
+                  <Ionicons
+                    name="settings-outline"
+                    size={20}
+                    color={COLORS.primary}
+                    accessibilityHidden={true}
+                  />
+                  <Text style={styles.actionButtonText}>Settings</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Circle admin controls"
+                  onPress={() =>
+                    router.push(
+                      `/circles/${encodeURIComponent(circleId)}/admin`
+                    )
+                  }
+                  style={styles.actionButton}
+                >
+                  <Ionicons
+                    name="shield-checkmark-outline"
+                    size={20}
+                    color={COLORS.primary}
+                    accessibilityHidden={true}
+                  />
+                  <Text style={styles.actionButtonText}>Admin</Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+        )}
+
         {circle.is_member ? (
           <View style={styles.memberNotice}>
             <Ionicons name="checkmark-circle" size={20} color="#14804A" />
@@ -307,11 +519,51 @@ function CirclePreviewScreen() {
             </Text>
           </View>
         ) : circle.visibility === "PUBLIC" && circle.can_join ? (
+          <View style={styles.joinActionGroup}>
+            <Button
+              title="Join Circle"
+              onPress={() => void handleJoin()}
+              loading={joining}
+              accessibilityHint="Join this public circle"
+            />
+            {circle.requires_approval ? (
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Request circle membership"
+                onPress={() =>
+                  router.push(
+                    `/circles/${encodeURIComponent(circleId)}/membership-requests`
+                  )
+                }
+                style={styles.requestMembershipButton}
+              >
+                <Ionicons
+                  name="person-add-outline"
+                  size={18}
+                  color={COLORS.primary}
+                />
+                <Text style={styles.requestMembershipText}>
+                  {circle.membership_request_status
+                    ? `Membership Request (${circle.membership_request_status})`
+                    : "Request Membership"}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : circle.requires_approval ||
+          circle.membership_request_status != null ? (
           <Button
-            title="Join Circle"
-            onPress={() => void handleJoin()}
-            loading={joining}
-            accessibilityHint="Join this public circle"
+            title={
+              circle.membership_request_status
+                ? `View Request Status (${circle.membership_request_status})`
+                : "Request Membership"
+            }
+            onPress={() =>
+              router.push(
+                `/circles/${encodeURIComponent(circleId)}/membership-requests`
+              )
+            }
+            accessibilityHint="Open circle membership request status"
           />
         ) : circle.visibility === "PRIVATE" ? (
           <View style={styles.unavailableNotice}>
@@ -331,6 +583,66 @@ function CirclePreviewScreen() {
               {circle.join_unavailable_reason ||
                 "This circle is not accepting members."}
             </Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="View contribution rules"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/rules`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="document-text-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Rules</Text>
+            </TouchableOpacity>
+
+            {circle.role === "ADMIN" && (
+              <>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Circle settings"
+                  onPress={() =>
+                    router.push(
+                      `/circles/${encodeURIComponent(circleId)}/settings`
+                    )
+                  }
+                  style={styles.actionButton}
+                >
+                  <Ionicons
+                    name="settings-outline"
+                    size={20}
+                    color={COLORS.primary}
+                    accessibilityHidden={true}
+                  />
+                  <Text style={styles.actionButtonText}>Settings</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Circle admin controls"
+                  onPress={() =>
+                    router.push(
+                      `/circles/${encodeURIComponent(circleId)}/admin`
+                    )
+                  }
+                  style={styles.actionButton}
+                >
+                  <Ionicons
+                    name="shield-checkmark-outline"
+                    size={20}
+                    color={COLORS.primary}
+                    accessibilityHidden={true}
+                  />
+                  <Text style={styles.actionButtonText}>Admin</Text>
+                </TouchableOpacity>
+              </>
+            )}
           </View>
         )}
       </ScrollView>
@@ -363,6 +675,26 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 }
 
 const styles = StyleSheet.create({
+  introBanner: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: "#EEF5F5",
+    gap: 6,
+  },
+  introTitle: { fontSize: 15, fontWeight: "700", color: COLORS.primary },
+  introBody: { fontSize: 13, color: "#333", lineHeight: 18 },
+  introActions: { flexDirection: "row", justifyContent: "flex-end", gap: 12, marginTop: 4 },
+  introSecondary: { paddingVertical: 8, paddingHorizontal: 12 },
+  introSecondaryText: { color: "#666", fontWeight: "600" },
+  introPrimary: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    backgroundColor: COLORS.primary,
+  },
+  introPrimaryText: { color: COLORS.white, fontWeight: "600" },
   container: {
     flex: 1,
     backgroundColor: "#F7F9F8",
@@ -428,6 +760,12 @@ const styles = StyleSheet.create({
   },
   headerSpacer: {
     width: 44,
+  },
+  headerActionButton: {
+    width: 44,
+    height: 44,
+    justifyContent: "center",
+    alignItems: "flex-end",
   },
   content: {
     paddingHorizontal: 20,
@@ -622,6 +960,50 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 12,
+  },
+  actionButtonsContainer: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 10,
+    marginBottom: 12,
+  },
+  actionButton: {
+    flexGrow: 1,
+    minWidth: "45%",
+    minHeight: 48,
+    paddingHorizontal: 10,
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 12,
+    backgroundColor: "#E6F5E9",
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  joinActionGroup: {
+    gap: 10,
+  },
+  requestMembershipButton: {
+    minHeight: 46,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    backgroundColor: "#E6F5E9",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  requestMembershipText: {
+    color: COLORS.primary,
+    fontFamily: "Outfit_500Medium",
+    fontSize: 14,
+  },
+  actionButtonText: {
+    color: COLORS.primary,
+    fontFamily: "Outfit_600SemiBold",
+    fontSize: 14,
   },
 });
 

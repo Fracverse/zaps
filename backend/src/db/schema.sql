@@ -266,3 +266,138 @@ CREATE INDEX IF NOT EXISTS idx_circle_memberships_user_id
     ON circle_memberships(user_id);
 CREATE INDEX IF NOT EXISTS idx_circle_contributions_circle_id
     ON circle_contributions(circle_id);
+
+-- Split payments (#1302, #1308, #1309, #1320)
+CREATE TABLE IF NOT EXISTS split_payments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    creator_id UUID NOT NULL REFERENCES users(id),
+    title VARCHAR(120) NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category VARCHAR(64),
+    total_amount BIGINT NOT NULL CHECK (total_amount > 0),
+    asset VARCHAR(16) NOT NULL DEFAULT 'USDC',
+    category VARCHAR(64) NOT NULL DEFAULT 'Other',
+    split_method VARCHAR(16) NOT NULL DEFAULT 'equal',
+    status VARCHAR(16) NOT NULL DEFAULT 'active',
+    deadline TIMESTAMPTZ,
+    privacy_mode VARCHAR(32) NOT NULL DEFAULT 'participants_only',
+    allow_partial_payments BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS split_participants (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    user_id UUID REFERENCES users(id),
+    address VARCHAR(128) NOT NULL,
+    amount_assigned BIGINT NOT NULL DEFAULT 0,
+    amount_paid BIGINT NOT NULL DEFAULT 0,
+    status VARCHAR(16) NOT NULL DEFAULT 'unpaid',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (split_id, address)
+);
+
+CREATE INDEX IF NOT EXISTS idx_split_payments_creator ON split_payments(creator_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_split_payments_status ON split_payments(status);
+CREATE INDEX IF NOT EXISTS idx_split_payment_shares_split ON split_payment_shares(split_id);
+CREATE INDEX IF NOT EXISTS idx_split_payment_shares_user ON split_payment_shares(user_id);
+CREATE INDEX IF NOT EXISTS idx_split_payment_installments_share ON split_payment_installments(share_id);
+CREATE INDEX IF NOT EXISTS idx_split_payment_installments_split ON split_payment_installments(split_id);
+CREATE INDEX IF NOT EXISTS idx_split_payment_audit_split ON split_payment_audit_logs(split_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS split_payment_notifications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind VARCHAR(50) NOT NULL,
+    message TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    read_at TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_split_payment_notifications_user
+    ON split_payment_notifications(user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_split_payments_category
+    ON split_payments(category)
+    WHERE category IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_split_payments_created_at_desc
+    ON split_payments(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_split_payments_title_lower
+    ON split_payments(LOWER(title));
+CREATE INDEX IF NOT EXISTS idx_split_payment_installments_tx_ref
+    ON split_payment_installments(tx_reference);
+
+-- Settlement records (#1334)
+CREATE TABLE IF NOT EXISTS split_payment_settlements (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE RESTRICT,
+    total_allocated BIGINT NOT NULL CHECK (total_allocated >= 0),
+    total_verified_paid BIGINT NOT NULL CHECK (total_verified_paid >= 0),
+    total_outstanding BIGINT NOT NULL CHECK (total_outstanding >= 0),
+    total_overpaid BIGINT NOT NULL CHECK (total_overpaid >= 0),
+    status VARCHAR(20) NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'finalized')),
+    settled_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    reconciliation JSONB NOT NULL DEFAULT '[]'::jsonb,
+    is_immutable BOOLEAN NOT NULL DEFAULT FALSE,
+    settled_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_split_payment_settlements_finalized_split
+    ON split_payment_settlements(split_id)
+    WHERE status = 'finalized';
+
+CREATE INDEX IF NOT EXISTS idx_split_payment_settlements_split
+    ON split_payment_settlements(split_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS split_payment_settlement_events (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    settlement_id UUID REFERENCES split_payment_settlements(id) ON DELETE RESTRICT,
+    event_type VARCHAR(50) NOT NULL,
+    actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_split_settlement_events_split
+    ON split_payment_settlement_events(split_id, created_at DESC);
+
+CREATE OR REPLACE FUNCTION prevent_finalized_settlement_mutation()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF OLD.is_immutable = TRUE OR OLD.status = 'finalized' THEN
+        RAISE EXCEPTION 'finalized split settlement records are immutable';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_split_settlements_immutable ON split_payment_settlements;
+CREATE TRIGGER trg_split_settlements_immutable
+    BEFORE UPDATE OR DELETE ON split_payment_settlements
+    FOR EACH ROW EXECUTE FUNCTION prevent_finalized_settlement_mutation();
+
+-- Real-time event log (#1331)
+CREATE TABLE IF NOT EXISTS split_payment_realtime_events (
+    seq BIGSERIAL PRIMARY KEY,
+    event_id UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    split_id UUID NOT NULL REFERENCES split_payments(id) ON DELETE CASCADE,
+    event_type VARCHAR(64) NOT NULL,
+    actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    target_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    dedupe_key VARCHAR(160) UNIQUE,
+    sensitive BOOLEAN NOT NULL DEFAULT FALSE,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_split_realtime_events_split_seq
+    ON split_payment_realtime_events(split_id, seq ASC);

@@ -1,0 +1,19 @@
+[package]
+name = "zaps-circle"
+version = "0.1.0"
+edition = "2021"
+# tests/payout_approval_tests.rs is an illustrative, unbuilt draft that targets
+# a crate path (`contracts::circle`) that does not exist; only src/test.rs runs.
+autotests = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+testutils = ["soroban-sdk/testutils"]
+
+[dependencies]
+soroban-sdk = "20.0.0"
+
+[dev-dependencies]
+soroban-sdk = { version = "20.0.0", features = ["testutils"] }

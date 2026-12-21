@@ -42,6 +42,11 @@ export default function HelpSupportScreen() {
       label: "Contact Support",
     },
     {
+      id: "circles",
+      icon: "people-outline",
+      label: "Zaps Circles guide",
+    },
+    {
       id: "privacy",
       icon: "shield-checkmark-outline",
       label: "Privacy Policy",
@@ -91,6 +96,7 @@ export default function HelpSupportScreen() {
                   privacy: "/privacy-policy",
                   terms: "/terms-of-service",
                   about: "/about-zaps",
+                  circles: "/circles/onboarding",
                 };
                 if (routes[option.id]) {
                   router.push(routes[option.id]);
