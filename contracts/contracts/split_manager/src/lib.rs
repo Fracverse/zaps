@@ -124,6 +124,18 @@ pub struct Allocation {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContributionRecord {
+    pub id: u64,
+    pub split_id: u64,
+    pub contributor: Address,
+    pub asset: Address,
+    pub amount: i128,
+    pub timestamp: u64,
+    pub ledger: u32,
+}
+
+#[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Admin,
@@ -135,6 +147,8 @@ enum DataKey {
     Reference(Address, BytesN<32>),
     Paid(u64, Address),
     Collected(u64),
+    ContributionCount,
+    Contribution(u64),
 }
 
 #[contract]
@@ -280,7 +294,7 @@ impl SplitManagerContract {
         amount: i128,
     ) -> Result<(), Error> {
         payer.require_auth();
-        let split = Self::get_split(env.clone(), split_id)?;
+        let mut split = Self::get_split(env.clone(), split_id)?;
         if split.status != SplitStatus::Active {
             return Err(Error::SplitNotActive);
         }
@@ -330,9 +344,29 @@ impl SplitManagerContract {
                 .persistent()
                 .set(&DataKey::Split(split_id), &split);
         }
+        let id = env
+            .storage()
+            .instance()
+            .get(&DataKey::ContributionCount)
+            .unwrap_or(0u64)
+            .checked_add(1)
+            .ok_or(Error::Overflow)?;
+        let record = ContributionRecord {
+            id,
+            split_id,
+            contributor: payer.clone(),
+            asset: split.asset.clone(),
+            amount,
+            timestamp: env.ledger().timestamp(),
+            ledger: env.ledger().sequence(),
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::Contribution(id), &record);
+        env.storage().instance().set(&DataKey::ContributionCount, &id);
         env.events().publish(
             (Symbol::new(&env, "contribution_made"), split_id, payer),
-            amount,
+            record,
         );
         Ok(())
     }
@@ -365,6 +399,17 @@ impl SplitManagerContract {
     pub fn is_funded(env: Env, split_id: u64) -> Result<bool, Error> {
         let split = Self::get_split(env.clone(), split_id)?;
         Ok(Self::collected(env, split_id) == split.total_amount)
+    }
+
+    pub fn get_contribution(env: Env, id: u64) -> Option<ContributionRecord> {
+        env.storage().persistent().get(&DataKey::Contribution(id))
+    }
+
+    pub fn contribution_count(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContributionCount)
+            .unwrap_or(0)
     }
 }
 
