@@ -65,12 +65,11 @@ function CircleDetails({ circle }: { circle: InvitationCircleInfo | null }) {
 
 export default function CircleInvitationsScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{
-    token?: string | string[];
-    circleId?: string | string[];
-  }>();
+  // Only the token is read from the link. Anything else in the URL (such as a
+  // circle id) is attacker-controllable, so it is never used to describe the
+  // circle or to decide where to navigate.
+  const params = useLocalSearchParams<{ token?: string | string[] }>();
   const linkToken = firstParam(params.token);
-  const linkCircleId = firstParam(params.circleId);
 
   const [invitations, setInvitations] = useState<CircleInvitation[]>([]);
   const [circles, setCircles] = useState<CircleLookup>({});
@@ -104,16 +103,13 @@ export default function CircleInvitationsScreen() {
     try {
       const mine = await fetchMyInvitations();
       setInvitations(mine);
-      await loadCircles([
-        ...mine.map((invitation) => invitation.circle_id),
-        ...(linkCircleId ? [linkCircleId] : []),
-      ]);
+      await loadCircles(mine.map((invitation) => invitation.circle_id));
     } catch (error) {
       setLoadError(circleErrorMessage(error, "circle invitations load"));
     } finally {
       setLoading(false);
     }
-  }, [linkCircleId, loadCircles]);
+  }, [loadCircles]);
 
   useEffect(() => {
     void load();
@@ -174,12 +170,10 @@ export default function CircleInvitationsScreen() {
     setBusyId("link");
     setError("link", "");
     try {
+      // Navigate with the circle id the server returns for this token.
       const outcome = await redeemInvitationLink(linkToken);
       openCircle(outcome.circle_id);
     } catch (error) {
-      if (isAlreadyMemberError(error) && linkCircleId) {
-        setAlreadyMember((prev) => ({ ...prev, [linkCircleId]: true }));
-      }
       setError("link", circleErrorMessage(error, "circle invitation redeem"));
     } finally {
       setBusyId(null);
@@ -260,11 +254,6 @@ export default function CircleInvitationsScreen() {
     );
   };
 
-  const linkCircle = linkCircleId ? (circles[linkCircleId] ?? null) : null;
-  const linkIsMember =
-    linkCircleId &&
-    (alreadyMember[linkCircleId] || linkCircle?.caller_is_member);
-
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
       <Stack.Screen options={{ headerShown: false }} />
@@ -292,49 +281,40 @@ export default function CircleInvitationsScreen() {
           {linkToken ? (
             <View style={styles.card}>
               <Text style={styles.sectionTitle}>Invitation link</Text>
-              {linkCircleId ? <CircleDetails circle={linkCircle} /> : null}
+              <Text style={styles.circleName}>
+                You&apos;ve been invited to join a circle
+              </Text>
               <Text style={styles.meta}>
-                Join this circle with the invitation link you opened.
+                You&apos;ll see the circle once you join with this link.
               </Text>
               {errors.link ? (
                 <Text style={styles.errorText} accessibilityRole="alert">
                   {errors.link}
                 </Text>
               ) : null}
-              {linkIsMember && linkCircleId ? (
+              <View style={styles.actions}>
                 <TouchableOpacity
                   accessibilityRole="button"
-                  accessibilityLabel="Open circle"
-                  onPress={() => openCircle(linkCircleId)}
-                  style={styles.primaryButton}
+                  accessibilityLabel="Not now"
+                  onPress={() => router.back()}
+                  style={styles.secondaryButton}
                 >
-                  <Text style={styles.primaryButtonText}>Open circle</Text>
+                  <Text style={styles.secondaryButtonText}>Not now</Text>
                 </TouchableOpacity>
-              ) : (
-                <View style={styles.actions}>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel="Not now"
-                    onPress={() => router.back()}
-                    style={styles.secondaryButton}
-                  >
-                    <Text style={styles.secondaryButtonText}>Not now</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel="Join with invitation link"
-                    onPress={() => void handleRedeem()}
-                    disabled={busyId !== null}
-                    style={[styles.primaryButton, styles.flex]}
-                  >
-                    {busyId === "link" ? (
-                      <ActivityIndicator size="small" color={COLORS.white} />
-                    ) : (
-                      <Text style={styles.primaryButtonText}>Join circle</Text>
-                    )}
-                  </TouchableOpacity>
-                </View>
-              )}
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Join with invitation link"
+                  onPress={() => void handleRedeem()}
+                  disabled={busyId !== null}
+                  style={[styles.primaryButton, styles.flex]}
+                >
+                  {busyId === "link" ? (
+                    <ActivityIndicator size="small" color={COLORS.white} />
+                  ) : (
+                    <Text style={styles.primaryButtonText}>Join circle</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
             </View>
           ) : null}
 

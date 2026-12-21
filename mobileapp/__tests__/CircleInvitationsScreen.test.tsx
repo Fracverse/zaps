@@ -168,9 +168,8 @@ describe("CircleInvitationsScreen (#1163)", () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it("redeems an invitation link from the route params", async () => {
+  it("redeems an invitation link and navigates with the server's circle id", async () => {
     mockParams.token = "tok-123";
-    mockParams.circleId = "circle-1";
     mockMine.mockResolvedValue([]);
     mockRedeem.mockResolvedValue({
       invitation_id: "inv-9",
@@ -181,13 +180,44 @@ describe("CircleInvitationsScreen (#1163)", () => {
     });
 
     const { findByText, getByLabelText } = render(<CircleInvitationsScreen />);
-    await findByText("Village Savers");
+    expect(
+      await findByText("You've been invited to join a circle")
+    ).toBeTruthy();
     fireEvent.press(getByLabelText("Join with invitation link"));
 
     await waitFor(() => expect(mockRedeem).toHaveBeenCalledWith("tok-123"));
     await waitFor(() =>
       expect(mockReplace).toHaveBeenCalledWith("/circles/circle-1")
     );
+  });
+
+  it("ignores a circleId query param that does not belong to the token", async () => {
+    mockParams.token = "tok-123";
+    mockParams.circleId = "circle-evil";
+    mockMine.mockResolvedValue([]);
+    mockRedeem.mockResolvedValue({
+      invitation_id: "inv-9",
+      circle_id: "circle-real",
+      status: "accepted",
+      already_processed: false,
+      membership_created: true,
+    });
+
+    const { findByText, getByLabelText, queryByText } = render(
+      <CircleInvitationsScreen />
+    );
+    await findByText("You've been invited to join a circle");
+
+    // The URL's circle id is never looked up or displayed...
+    expect(mockCircle).not.toHaveBeenCalledWith("circle-evil");
+    expect(queryByText("Village Savers")).toBeNull();
+
+    // ...and the user lands in the circle the server joined them to.
+    fireEvent.press(getByLabelText("Join with invitation link"));
+    await waitFor(() =>
+      expect(mockReplace).toHaveBeenCalledWith("/circles/circle-real")
+    );
+    expect(mockReplace).not.toHaveBeenCalledWith("/circles/circle-evil");
   });
 });
 
