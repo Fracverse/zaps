@@ -53,6 +53,11 @@ pub enum Error {
     ParticipantNotFound = 13,
     Unauthorized = 14,
     InvalidStatus = 15,
+    InvalidContribution = 16,
+    AlreadyRefunded = 17,
+    AlreadyApproved = 18,
+    ApprovalRequired = 19,
+    InvalidApprovalThreshold = 20,
 }
 
 #[contracttype]
@@ -123,6 +128,16 @@ pub struct Split {
     pub deadline: Option<u64>,
     pub status: SplitStatus,
     pub created_at: u64,
+    pub collected: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovalProgress {
+    pub split_id: u64,
+    pub operation: Symbol,
+    pub approvals: u32,
+    pub required: u32,
 }
 
 #[contracttype]
@@ -204,8 +219,10 @@ enum DataKey {
     Reference(Address, BytesN<32>),
     Paid(u64, Address),
     Collected(u64),
-    ContributionCount,
-    Contribution(u64),
+    Refunded(u64, Address),
+    Approval(u64, Symbol, Address),
+    ApprovalCount(u64, Symbol),
+    ApprovalThreshold(u64, Symbol),
 }
 
 #[contract]
@@ -236,7 +253,7 @@ impl SplitManagerContract {
         }
         put(&env, &DataKey::Asset(asset.clone()), &true);
         env.events()
-            .publish((Symbol::new(&env, "asset_added"),), asset);
+            .publish((Symbol::new(&env, "AssetAdded"),), asset);
         Ok(())
     }
 
@@ -250,7 +267,7 @@ impl SplitManagerContract {
         }
         env.storage().persistent().remove(&key);
         env.events()
-            .publish((Symbol::new(&env, "asset_removed"),), asset);
+            .publish((Symbol::new(&env, "AssetRemoved"),), asset);
         Ok(())
     }
 
@@ -285,6 +302,7 @@ impl SplitManagerContract {
             deadline: params.deadline,
             status: SplitStatus::Created,
             created_at: env.ledger().timestamp(),
+            collected: 0,
         };
         init_split(&env, &split, &allocations)?;
 
@@ -297,8 +315,153 @@ impl SplitManagerContract {
         extend_instance(&env);
 
         env.events()
-            .publish((Symbol::new(&env, "split_created"), id, creator), split);
+            .publish((Symbol::new(&env, "SplitCreated"), id, creator), split);
         Ok(id)
+    }
+
+    /// Record a contribution for a listed participant. The caller must be
+    /// the participant; no relayer can spend another user's allocation.
+    pub fn contribute(env: Env, split_id: u64, payer: Address, amount: i128) -> Result<(), Error> {
+        payer.require_auth();
+        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.status != SplitStatus::Active || amount <= 0 {
+            return Err(Error::InvalidContribution);
+        }
+        if split.deadline.map(|deadline| env.ledger().timestamp() > deadline).unwrap_or(false) {
+            return Err(Error::InvalidStatus);
+        }
+        let allocation = Self::get_allocation(env.clone(), split_id, payer.clone())?;
+        let paid = read::<i128>(&env, &DataKey::Paid(split_id, payer.clone())).unwrap_or(0);
+        let remaining = allocation.checked_sub(paid).ok_or(Error::InvalidContribution)?;
+        if amount > remaining { return Err(Error::InvalidContribution); }
+        let new_paid = paid.checked_add(amount).ok_or(Error::InvalidContribution)?;
+        let collected = split.collected.checked_add(amount).ok_or(Error::InvalidContribution)?;
+        put(&env, &DataKey::Paid(split_id, payer.clone()), &new_paid);
+        put(&env, &DataKey::Collected(split_id), &collected);
+        split.collected = collected;
+        if collected == split.total_amount { split.status = SplitStatus::Funded; }
+        put(&env, &DataKey::Split(split_id), &split);
+        let event = if split.status == SplitStatus::Funded { "EscrowFunded" } else { "PartialContributionMade" };
+        env.events().publish((Symbol::new(&env, "ContributionMade"), split_id, payer.clone()), amount);
+        env.events().publish((Symbol::new(&env, event), split_id, payer), amount);
+        if split.status == SplitStatus::Funded {
+            env.events().publish((Symbol::new(&env, "SplitCompleted"), split_id), split.total_amount);
+        }
+        Ok(())
+    }
+
+    /// Cancel an open split. Only its creator may cancel it.
+    pub fn cancel(env: Env, split_id: u64, creator: Address) -> Result<(), Error> {
+        creator.require_auth();
+        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator || !matches!(split.status, SplitStatus::Active | SplitStatus::Funded) {
+            return Err(Error::Unauthorized);
+        }
+        split.status = SplitStatus::Cancelled;
+        put(&env, &DataKey::Split(split_id), &split);
+        env.events().publish((Symbol::new(&env, "SplitCancelled"), split_id, creator), ());
+        Ok(())
+    }
+
+    /// Mark a funded split as settled. The creator authorizes release of the
+    /// escrow; the escrow contract must independently enforce custody rules.
+    pub fn release(env: Env, split_id: u64, creator: Address) -> Result<(), Error> {
+        creator.require_auth();
+        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator || split.status != SplitStatus::Funded { return Err(Error::Unauthorized); }
+        split.status = SplitStatus::Settled;
+        put(&env, &DataKey::Split(split_id), &split);
+        env.events().publish((Symbol::new(&env, "FundsReleased"), split_id, creator.clone()), split.total_amount);
+        env.events().publish((Symbol::new(&env, "SettlementCompleted"), split_id, creator), split.total_amount);
+        Ok(())
+    }
+
+    /// Configure the number of participant approvals required for an
+    /// operation. A zero threshold disables multi-party approval.
+    pub fn set_approval_threshold(env: Env, split_id: u64, creator: Address, operation: Symbol, required: u32) -> Result<(), Error> {
+        creator.require_auth();
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator || required > split.participant_count { return Err(Error::InvalidApprovalThreshold); }
+        put(&env, &DataKey::ApprovalThreshold(split_id, operation), &required);
+        env.events().publish((Symbol::new(&env, "ApprovalConfigured"), split_id, operation), required);
+        Ok(())
+    }
+
+    /// Cast one approval for a configured operation. Only listed participants
+    /// may approve, and each participant can approve once.
+    pub fn approve(env: Env, split_id: u64, operation: Symbol, approver: Address) -> Result<ApprovalProgress, Error> {
+        approver.require_auth();
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        Self::get_allocation(env.clone(), split_id, approver.clone())?;
+        let required = read::<u32>(&env, &DataKey::ApprovalThreshold(split_id, operation.clone())).unwrap_or(0);
+        if required == 0 { return Err(Error::ApprovalRequired); }
+        let key = DataKey::Approval(split_id, operation.clone(), approver.clone());
+        if env.storage().persistent().has(&key) { return Err(Error::AlreadyApproved); }
+        put(&env, &key, &true);
+        let count_key = DataKey::ApprovalCount(split_id, operation.clone());
+        let approvals = read::<u32>(&env, &count_key).unwrap_or(0) + 1;
+        put(&env, &count_key, &approvals);
+        env.events().publish((Symbol::new(&env, "ApprovalReceived"), split_id, operation, approver), approvals);
+        Ok(ApprovalProgress { split_id, operation, approvals, required })
+    }
+
+    pub fn approval_progress(env: Env, split_id: u64, operation: Symbol) -> Result<ApprovalProgress, Error> {
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        let required = read::<u32>(&env, &DataKey::ApprovalThreshold(split_id, operation.clone())).unwrap_or(0);
+        let approvals = read::<u32>(&env, &DataKey::ApprovalCount(split_id, operation.clone())).unwrap_or(0);
+        Ok(ApprovalProgress { split_id: split.id, operation, approvals, required })
+    }
+
+    /// Update allocations while preserving the total. Once contributions have
+    /// started, the configured participant approvals are required.
+    pub fn update_allocations(env: Env, split_id: u64, creator: Address, allocations: Vec<Allocation>) -> Result<(), Error> {
+        creator.require_auth();
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator || split.status != SplitStatus::Active { return Err(Error::Unauthorized); }
+        if split.collected > 0 {
+            let operation = Symbol::new(&env, "allocation_update");
+            let required = read::<u32>(&env, &DataKey::ApprovalThreshold(split_id, operation.clone())).unwrap_or(0);
+            let approvals = read::<u32>(&env, &DataKey::ApprovalCount(split_id, operation)).unwrap_or(0);
+            if required == 0 || approvals < required { return Err(Error::ApprovalRequired); }
+        }
+        validate_replacement(&env, &split, &allocations)?;
+        put(&env, &DataKey::Allocations(split_id), &allocations);
+        env.events().publish((Symbol::new(&env, "AllocationUpdated"), split_id, creator), allocations);
+        Ok(())
+    }
+
+    /// Transition an incomplete split to Expired after its deadline. This is
+    /// deliberately permissionless so a contract cannot depend on a keeper.
+    pub fn expire(env: Env, split_id: u64) -> Result<(), Error> {
+        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        let deadline = split.deadline.ok_or(Error::InvalidDeadline)?;
+        if env.ledger().timestamp() <= deadline || split.status != SplitStatus::Active {
+            return Err(Error::InvalidStatus);
+        }
+        split.status = SplitStatus::Expired;
+        put(&env, &DataKey::Split(split_id), &split);
+        env.events().publish((Symbol::new(&env, "SplitExpired"), split_id), deadline);
+        Ok(())
+    }
+
+    /// Mark a participant's contribution as refunded. The escrow contract
+    /// performs the actual transfer and enforces that the manager authorized it.
+    pub fn refund(env: Env, split_id: u64, payer: Address) -> Result<i128, Error> {
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if !matches!(split.status, SplitStatus::Cancelled | SplitStatus::Expired) {
+            return Err(Error::InvalidStatus);
+        }
+        let amount = read::<i128>(&env, &DataKey::Paid(split_id, payer.clone())).unwrap_or(0);
+        if amount <= 0 || env.storage().persistent().has(&DataKey::Refunded(split_id, payer.clone())) {
+            return Err(Error::AlreadyRefunded);
+        }
+        put(&env, &DataKey::Refunded(split_id, payer.clone()), &true);
+        env.events().publish((Symbol::new(&env, "RefundExecuted"), split_id, payer), amount);
+        Ok(amount)
+    }
+
+    pub fn paid(env: Env, split_id: u64, payer: Address) -> i128 {
+        read::<i128>(&env, &DataKey::Paid(split_id, payer)).unwrap_or(0)
     }
 
     // ── Queries ───────────────────────────────────────────────────────────
@@ -719,70 +882,17 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
     Ok(allocations)
 }
 
-fn validate_allocation_records(
-    env: &Env,
-    split: &Split,
-    allocations: &Vec<Allocation>,
-) -> Result<(), Error> {
-    if allocations.len() != split.participant_count {
-        return Err(Error::InvalidAllocation);
-    }
+fn validate_replacement(env: &Env, split: &Split, allocations: &Vec<Allocation>) -> Result<(), Error> {
+    if allocations.len() != split.participant_count { return Err(Error::InvalidAllocation); }
     let mut total = 0i128;
-    let mut seen: Map<Address, bool> = Map::new(env);
-    for allocation in allocations.iter() {
-        if !split_participant(env, split.id, &allocation.participant)
-            || allocation.amount <= 0
-            || seen.contains_key(allocation.participant.clone())
-        {
+    let original = read::<Vec<Allocation>>(env, &DataKey::Allocations(split.id)).ok_or(Error::SplitNotFound)?;
+    for replacement in allocations.iter() {
+        if replacement.amount <= 0 || !original.iter().any(|item| item.participant == replacement.participant) {
             return Err(Error::InvalidAllocation);
         }
-        seen.set(allocation.participant, true);
-        total = total
-            .checked_add(allocation.amount)
-            .ok_or(Error::InvalidAmount)?;
+        total = total.checked_add(replacement.amount).ok_or(Error::InvalidAmount)?;
     }
-    if total != split.total_amount {
-        return Err(Error::AllocationMismatch);
-    }
-    Ok(())
-}
-
-fn split_participant(env: &Env, split_id: u64, participant: &Address) -> bool {
-    read::<Vec<Address>>(env, &DataKey::Participants(split_id))
-        .map(|participants| participants.iter().any(|p| p == *participant))
-        .unwrap_or(false)
-}
-
-fn add_equal_charge(allocations: &mut Vec<Allocation>, amount: i128) {
-    let count = allocations.len() as i128;
-    let base = amount / count;
-    let remainder = amount % count;
-    for (index, mut allocation) in allocations.iter().enumerate() {
-        allocation.amount += base + if (index as i128) < remainder { 1 } else { 0 };
-        allocations.set(index as u32, allocation);
-    }
-}
-
-fn add_proportional_charge(
-    allocations: &mut Vec<Allocation>,
-    base: &Vec<Allocation>,
-    amount: i128,
-) -> Result<(), Error> {
-    let total: i128 = base.iter().map(|a| a.amount).sum();
-    if total <= 0 { return Err(Error::InvalidAllocation); }
-    let mut assigned = 0i128;
-    for (index, (allocation, original)) in allocations.iter().zip(base.iter()).enumerate() {
-        let share = amount.checked_mul(original.amount).ok_or(Error::InvalidAmount)? / total;
-        assigned += share;
-        let mut updated = allocation;
-        updated.amount += share;
-        allocations.set(index as u32, updated);
-    }
-    let remainder = amount - assigned;
-    if remainder > 0 {
-        let first = allocations.get(0).ok_or(Error::InvalidAllocation)?;
-        allocations.set(0, Allocation { participant: first.participant, amount: first.amount + remainder });
-    }
+    if total != split.total_amount { return Err(Error::AllocationMismatch); }
     Ok(())
 }
 
