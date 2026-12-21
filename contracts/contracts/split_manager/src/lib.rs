@@ -282,7 +282,17 @@ impl SplitManagerContract {
     }
 
     pub fn is_asset_supported(env: Env, asset: Address) -> bool {
-        env.storage().persistent().has(&DataKey::Asset(asset))
+        env.storage().persistent().has(&DataKey::Asset(asset.clone()))
+            && matches!(token::Client::new(&env, &asset).try_decimals(), Ok(Ok(ASSET_DECIMALS)))
+    }
+
+    /// Validate both allow-list membership and Stellar's canonical seven
+    /// decimal precision before a split is processed.
+    pub fn validate_asset(env: Env, asset: Address) -> Result<(), Error> {
+        if !Self::is_asset_supported(env, asset) {
+            return Err(Error::UnsupportedAsset);
+        }
+        Ok(())
     }
 
     pub fn get_admin(env: Env) -> Result<Address, Error> {
@@ -450,10 +460,7 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
             return Err(Error::InvalidDeadline);
         }
     }
-    let asset: Option<bool> = read(env, &DataKey::Asset(params.asset.clone()));
-    if asset.is_none() {
-        return Err(Error::UnsupportedAsset);
-    }
+    SplitManagerContract::validate_asset(env.clone(), params.asset.clone())?;
 
     let count = params.participants.len();
     if count == 0 || count > MAX_PARTICIPANTS {
