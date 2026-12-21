@@ -118,6 +118,30 @@ pub struct Allocation {
     pub amount: i128,
 }
 
+/// A line item in an itemized bill.  The item total is quantity multiplied by
+/// unit price; participants share that total equally, with remainder units
+/// assigned in participant order.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BillItem {
+    pub item_id: u32,
+    pub quantity: u32,
+    pub unit_price: i128,
+    pub participants: Vec<Address>,
+}
+
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChargeMethod { Equal = 0, Proportional = 1 }
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdditionalCharge {
+    pub label: Symbol,
+    pub amount: i128,
+    pub method: ChargeMethod,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -126,8 +150,14 @@ enum DataKey {
     Asset(Address),
     Split(u64),
     Allocations(u64),
+    Participants(u64),
+    Items(u64),
+    BaseAllocations(u64),
+    Charges(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
+    /// Whether the creator has finalized the allocation configuration.
+    AllocationsFinalized(u64),
 }
 
 #[contract]
@@ -252,7 +282,17 @@ impl SplitManagerContract {
     }
 
     pub fn is_asset_supported(env: Env, asset: Address) -> bool {
-        env.storage().persistent().has(&DataKey::Asset(asset))
+        env.storage().persistent().has(&DataKey::Asset(asset.clone()))
+            && matches!(token::Client::new(&env, &asset).try_decimals(), Ok(Ok(ASSET_DECIMALS)))
+    }
+
+    /// Validate both allow-list membership and Stellar's canonical seven
+    /// decimal precision before a split is processed.
+    pub fn validate_asset(env: Env, asset: Address) -> Result<(), Error> {
+        if !Self::is_asset_supported(env, asset) {
+            return Err(Error::UnsupportedAsset);
+        }
+        Ok(())
     }
 
     pub fn get_admin(env: Env) -> Result<Address, Error> {
@@ -260,6 +300,151 @@ impl SplitManagerContract {
             .instance()
             .get(&DataKey::Admin)
             .ok_or(Error::NotInitialized)
+    }
+
+    /// Replace the manually assigned shares for a custom split.  The creator
+    /// must explicitly authorize this operation and the split cannot be
+    /// changed after it has been finalized.
+    pub fn set_custom_allocations(
+        env: Env,
+        split_id: u64,
+        creator: Address,
+        allocations: Vec<Allocation>,
+    ) -> Result<(), Error> {
+        creator.require_auth();
+        let split = Self::get_split(env.clone(), split_id)?;
+        if split.creator != creator || split.method != SplitMethod::Custom {
+            return Err(Error::InvalidAllocation);
+        }
+        if env
+            .storage()
+            .persistent()
+            .get::<_, bool>(&DataKey::AllocationsFinalized(split_id))
+            .unwrap_or(false)
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        validate_allocation_records(&env, &split, &allocations)?;
+        put(&env, &DataKey::Allocations(split_id), &allocations);
+        put(&env, &DataKey::BaseAllocations(split_id), &allocations);
+        Ok(())
+    }
+
+    /// Finalize a custom allocation configuration.  Finalization performs the
+    /// conservation check once more so an under- or over-allocated split can
+    /// never proceed to settlement.
+    pub fn finalize_split(env: Env, split_id: u64, creator: Address) -> Result<(), Error> {
+        creator.require_auth();
+        let split = Self::get_split(env.clone(), split_id)?;
+        if split.creator != creator {
+            return Err(Error::InvalidAllocation);
+        }
+        let allocations = Self::get_allocations(env.clone(), split_id)?;
+        validate_allocation_records(&env, &split, &allocations)?;
+        put(&env, &DataKey::AllocationsFinalized(split_id), &true);
+        Ok(())
+    }
+
+    pub fn allocations_finalized(env: Env, split_id: u64) -> bool {
+        env.storage()
+            .persistent()
+            .get(&DataKey::AllocationsFinalized(split_id))
+            .unwrap_or(false)
+    }
+
+    pub fn set_itemized_items(
+        env: Env,
+        split_id: u64,
+        creator: Address,
+        items: Vec<BillItem>,
+    ) -> Result<(), Error> {
+        creator.require_auth();
+        let split = Self::get_split(env.clone(), split_id)?;
+        if split.creator != creator || split.method != SplitMethod::Itemized || items.is_empty() {
+            return Err(Error::InvalidAllocation);
+        }
+        let participants: Vec<Address> = read(&env, &DataKey::Participants(split_id))
+            .ok_or(Error::SplitNotFound)?;
+        let mut totals = Map::new(&env);
+        for participant in participants.iter() {
+            totals.set(participant, 0i128);
+        }
+        let mut bill_total = 0i128;
+        let mut seen_ids: Map<u32, bool> = Map::new(&env);
+        for item in items.iter() {
+            if item.quantity == 0 || item.unit_price <= 0 || item.participants.is_empty()
+                || seen_ids.contains_key(item.item_id)
+            {
+                return Err(Error::InvalidAllocation);
+            }
+            seen_ids.set(item.item_id, true);
+            let item_total = item.unit_price.checked_mul(i128::from(item.quantity))
+                .ok_or(Error::InvalidAmount)?;
+            bill_total = bill_total.checked_add(item_total).ok_or(Error::InvalidAmount)?;
+            let count = item.participants.len() as i128;
+            let base = item_total / count;
+            let remainder = item_total % count;
+            let mut seen = Map::new(&env);
+            for (index, participant) in item.participants.iter().enumerate() {
+                if !totals.contains_key(participant.clone()) || seen.contains_key(participant.clone()) {
+                    return Err(Error::InvalidAllocation);
+                }
+                seen.set(participant.clone(), true);
+                let share = base + if (index as i128) < remainder { 1 } else { 0 };
+                let current: i128 = totals.get(participant.clone()).unwrap_or(0);
+                totals.set(participant, current.checked_add(share).ok_or(Error::InvalidAmount)?);
+            }
+        }
+        if bill_total != split.total_amount {
+            return Err(Error::AllocationMismatch);
+        }
+        let mut allocations = Vec::new(&env);
+        for participant in participants.iter() {
+            let amount = totals.get(participant.clone()).unwrap_or(0);
+            if amount <= 0 { return Err(Error::InvalidAllocation); }
+            allocations.push_back(Allocation { participant, amount });
+        }
+        put(&env, &DataKey::Items(split_id), &items);
+        put(&env, &DataKey::Allocations(split_id), &allocations);
+        put(&env, &DataKey::BaseAllocations(split_id), &allocations);
+        Ok(())
+    }
+
+    pub fn get_itemized_items(env: Env, split_id: u64) -> Result<Vec<BillItem>, Error> {
+        read(&env, &DataKey::Items(split_id)).ok_or(Error::SplitNotFound)
+    }
+
+    pub fn set_additional_charges(
+        env: Env,
+        split_id: u64,
+        creator: Address,
+        charges: Vec<AdditionalCharge>,
+    ) -> Result<(), Error> {
+        creator.require_auth();
+        let split = Self::get_split(env.clone(), split_id)?;
+        if split.creator != creator { return Err(Error::InvalidAllocation); }
+        let base: Vec<Allocation> = read(&env, &DataKey::BaseAllocations(split_id))
+            .ok_or(Error::SplitNotFound)?;
+        let mut result = base.clone();
+        let mut total_charges = 0i128;
+        for charge in charges.iter() {
+            if charge.amount <= 0 { return Err(Error::InvalidAmount); }
+            total_charges = total_charges.checked_add(charge.amount).ok_or(Error::InvalidAmount)?;
+            match charge.method {
+                ChargeMethod::Equal => add_equal_charge(&mut result, charge.amount),
+                ChargeMethod::Proportional => add_proportional_charge(&mut result, &base, charge.amount)?,
+            }
+        }
+        let expected = split.total_amount.checked_add(total_charges).ok_or(Error::InvalidAmount)?;
+        let actual: i128 = result.iter().map(|a| a.amount).sum();
+        if actual != expected { return Err(Error::AllocationMismatch); }
+        put(&env, &DataKey::Charges(split_id), &charges);
+        put(&env, &DataKey::Allocations(split_id), &result);
+        Ok(())
+    }
+
+    pub fn get_additional_charges(env: Env, split_id: u64) -> Result<Vec<AdditionalCharge>, Error> {
+        read(&env, &DataKey::Charges(split_id)).ok_or(Error::SplitNotFound)
     }
 }
 
@@ -275,10 +460,7 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
             return Err(Error::InvalidDeadline);
         }
     }
-    let asset: Option<bool> = read(env, &DataKey::Asset(params.asset.clone()));
-    if asset.is_none() {
-        return Err(Error::UnsupportedAsset);
-    }
+    SplitManagerContract::validate_asset(env.clone(), params.asset.clone())?;
 
     let count = params.participants.len();
     if count == 0 || count > MAX_PARTICIPANTS {
@@ -321,6 +503,73 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
     Ok(allocations)
 }
 
+fn validate_allocation_records(
+    env: &Env,
+    split: &Split,
+    allocations: &Vec<Allocation>,
+) -> Result<(), Error> {
+    if allocations.len() != split.participant_count {
+        return Err(Error::InvalidAllocation);
+    }
+    let mut total = 0i128;
+    let mut seen: Map<Address, bool> = Map::new(env);
+    for allocation in allocations.iter() {
+        if !split_participant(env, split.id, &allocation.participant)
+            || allocation.amount <= 0
+            || seen.contains_key(allocation.participant.clone())
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        seen.set(allocation.participant, true);
+        total = total
+            .checked_add(allocation.amount)
+            .ok_or(Error::InvalidAmount)?;
+    }
+    if total != split.total_amount {
+        return Err(Error::AllocationMismatch);
+    }
+    Ok(())
+}
+
+fn split_participant(env: &Env, split_id: u64, participant: &Address) -> bool {
+    read::<Vec<Address>>(env, &DataKey::Participants(split_id))
+        .map(|participants| participants.iter().any(|p| p == *participant))
+        .unwrap_or(false)
+}
+
+fn add_equal_charge(allocations: &mut Vec<Allocation>, amount: i128) {
+    let count = allocations.len() as i128;
+    let base = amount / count;
+    let remainder = amount % count;
+    for (index, mut allocation) in allocations.iter().enumerate() {
+        allocation.amount += base + if (index as i128) < remainder { 1 } else { 0 };
+        allocations.set(index as u32, allocation);
+    }
+}
+
+fn add_proportional_charge(
+    allocations: &mut Vec<Allocation>,
+    base: &Vec<Allocation>,
+    amount: i128,
+) -> Result<(), Error> {
+    let total: i128 = base.iter().map(|a| a.amount).sum();
+    if total <= 0 { return Err(Error::InvalidAllocation); }
+    let mut assigned = 0i128;
+    for (index, (allocation, original)) in allocations.iter().zip(base.iter()).enumerate() {
+        let share = amount.checked_mul(original.amount).ok_or(Error::InvalidAmount)? / total;
+        assigned += share;
+        let mut updated = allocation;
+        updated.amount += share;
+        allocations.set(index as u32, updated);
+    }
+    let remainder = amount - assigned;
+    if remainder > 0 {
+        let first = allocations.get(0).ok_or(Error::InvalidAllocation)?;
+        allocations.set(0, Allocation { participant: first.participant, amount: first.amount + remainder });
+    }
+    Ok(())
+}
+
 /// Divide `total` equally in steps of `ROUNDING_UNIT`. Leftover units go one
 /// each to the earliest participants, and anything smaller than a unit goes to
 /// the first, so the shares always add up to `total`.
@@ -354,6 +603,11 @@ fn init_split(env: &Env, split: &Split, allocations: &Vec<Allocation>) -> Result
     }
     put(env, &key, split);
     put(env, &DataKey::Allocations(split.id), allocations);
+    let mut participants = Vec::new(env);
+    for allocation in allocations.iter() {
+        participants.push_back(allocation.participant.clone());
+    }
+    put(env, &DataKey::Participants(split.id), &participants);
     Ok(())
 }
 
