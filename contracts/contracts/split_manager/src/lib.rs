@@ -118,6 +118,18 @@ pub struct Allocation {
     pub amount: i128,
 }
 
+/// A line item in an itemized bill.  The item total is quantity multiplied by
+/// unit price; participants share that total equally, with remainder units
+/// assigned in participant order.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BillItem {
+    pub item_id: u32,
+    pub quantity: u32,
+    pub unit_price: i128,
+    pub participants: Vec<Address>,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -127,6 +139,7 @@ enum DataKey {
     Split(u64),
     Allocations(u64),
     Participants(u64),
+    Items(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
     /// Whether the creator has finalized the allocation configuration.
@@ -312,6 +325,67 @@ impl SplitManagerContract {
             .persistent()
             .get(&DataKey::AllocationsFinalized(split_id))
             .unwrap_or(false)
+    }
+
+    pub fn set_itemized_items(
+        env: Env,
+        split_id: u64,
+        creator: Address,
+        items: Vec<BillItem>,
+    ) -> Result<(), Error> {
+        creator.require_auth();
+        let split = Self::get_split(env.clone(), split_id)?;
+        if split.creator != creator || split.method != SplitMethod::Itemized || items.is_empty() {
+            return Err(Error::InvalidAllocation);
+        }
+        let participants: Vec<Address> = read(&env, &DataKey::Participants(split_id))
+            .ok_or(Error::SplitNotFound)?;
+        let mut totals = Map::new(&env);
+        for participant in participants.iter() {
+            totals.set(participant, 0i128);
+        }
+        let mut bill_total = 0i128;
+        let mut seen_ids: Map<u32, bool> = Map::new(&env);
+        for item in items.iter() {
+            if item.quantity == 0 || item.unit_price <= 0 || item.participants.is_empty()
+                || seen_ids.contains_key(item.item_id)
+            {
+                return Err(Error::InvalidAllocation);
+            }
+            seen_ids.set(item.item_id, true);
+            let item_total = item.unit_price.checked_mul(i128::from(item.quantity))
+                .ok_or(Error::InvalidAmount)?;
+            bill_total = bill_total.checked_add(item_total).ok_or(Error::InvalidAmount)?;
+            let count = item.participants.len() as i128;
+            let base = item_total / count;
+            let remainder = item_total % count;
+            let mut seen = Map::new(&env);
+            for (index, participant) in item.participants.iter().enumerate() {
+                if !totals.contains_key(participant.clone()) || seen.contains_key(participant.clone()) {
+                    return Err(Error::InvalidAllocation);
+                }
+                seen.set(participant.clone(), true);
+                let share = base + if (index as i128) < remainder { 1 } else { 0 };
+                let current: i128 = totals.get(participant.clone()).unwrap_or(0);
+                totals.set(participant, current.checked_add(share).ok_or(Error::InvalidAmount)?);
+            }
+        }
+        if bill_total != split.total_amount {
+            return Err(Error::AllocationMismatch);
+        }
+        let mut allocations = Vec::new(&env);
+        for participant in participants.iter() {
+            let amount = totals.get(participant.clone()).unwrap_or(0);
+            if amount <= 0 { return Err(Error::InvalidAllocation); }
+            allocations.push_back(Allocation { participant, amount });
+        }
+        put(&env, &DataKey::Items(split_id), &items);
+        put(&env, &DataKey::Allocations(split_id), &allocations);
+        Ok(())
+    }
+
+    pub fn get_itemized_items(env: Env, split_id: u64) -> Result<Vec<BillItem>, Error> {
+        read(&env, &DataKey::Items(split_id)).ok_or(Error::SplitNotFound)
     }
 }
 
