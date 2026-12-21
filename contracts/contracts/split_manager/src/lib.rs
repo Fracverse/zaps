@@ -181,7 +181,7 @@ impl SplitManagerContract {
         }
         put(&env, &DataKey::Asset(asset.clone()), &true);
         env.events()
-            .publish((Symbol::new(&env, "asset_added"),), asset);
+            .publish((Symbol::new(&env, "AssetAdded"),), asset);
         Ok(())
     }
 
@@ -195,7 +195,7 @@ impl SplitManagerContract {
         }
         env.storage().persistent().remove(&key);
         env.events()
-            .publish((Symbol::new(&env, "asset_removed"),), asset);
+            .publish((Symbol::new(&env, "AssetRemoved"),), asset);
         Ok(())
     }
 
@@ -239,7 +239,7 @@ impl SplitManagerContract {
         extend_instance(&env);
 
         env.events()
-            .publish((Symbol::new(&env, "split_created"), id, creator), split);
+            .publish((Symbol::new(&env, "SplitCreated"), id, creator), split);
         Ok(id)
     }
 
@@ -265,7 +265,12 @@ impl SplitManagerContract {
         split.collected = collected;
         if collected == split.total_amount { split.status = SplitStatus::Funded; }
         put(&env, &DataKey::Split(split_id), &split);
-        env.events().publish((Symbol::new(&env, "contribution_made"), split_id, payer), amount);
+        let event = if split.status == SplitStatus::Funded { "EscrowFunded" } else { "PartialContributionMade" };
+        env.events().publish((Symbol::new(&env, "ContributionMade"), split_id, payer.clone()), amount);
+        env.events().publish((Symbol::new(&env, event), split_id, payer), amount);
+        if split.status == SplitStatus::Funded {
+            env.events().publish((Symbol::new(&env, "SplitCompleted"), split_id), split.total_amount);
+        }
         Ok(())
     }
 
@@ -278,7 +283,7 @@ impl SplitManagerContract {
         }
         split.status = SplitStatus::Cancelled;
         put(&env, &DataKey::Split(split_id), &split);
-        env.events().publish((Symbol::new(&env, "split_cancelled"), split_id, creator), ());
+        env.events().publish((Symbol::new(&env, "SplitCancelled"), split_id, creator), ());
         Ok(())
     }
 
@@ -290,7 +295,8 @@ impl SplitManagerContract {
         if split.creator != creator || split.status != SplitStatus::Funded { return Err(Error::Unauthorized); }
         split.status = SplitStatus::Settled;
         put(&env, &DataKey::Split(split_id), &split);
-        env.events().publish((Symbol::new(&env, "funds_released"), split_id, creator), split.total_amount);
+        env.events().publish((Symbol::new(&env, "FundsReleased"), split_id, creator.clone()), split.total_amount);
+        env.events().publish((Symbol::new(&env, "SettlementCompleted"), split_id, creator), split.total_amount);
         Ok(())
     }
 
@@ -301,7 +307,7 @@ impl SplitManagerContract {
         let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
         if split.creator != creator || required > split.participant_count { return Err(Error::InvalidApprovalThreshold); }
         put(&env, &DataKey::ApprovalThreshold(split_id, operation), &required);
-        env.events().publish((Symbol::new(&env, "approval_configured"), split_id, operation), required);
+        env.events().publish((Symbol::new(&env, "ApprovalConfigured"), split_id, operation), required);
         Ok(())
     }
 
@@ -319,7 +325,7 @@ impl SplitManagerContract {
         let count_key = DataKey::ApprovalCount(split_id, operation.clone());
         let approvals = read::<u32>(&env, &count_key).unwrap_or(0) + 1;
         put(&env, &count_key, &approvals);
-        env.events().publish((Symbol::new(&env, "approval_received"), split_id, operation, approver), approvals);
+        env.events().publish((Symbol::new(&env, "ApprovalReceived"), split_id, operation, approver), approvals);
         Ok(ApprovalProgress { split_id, operation, approvals, required })
     }
 
@@ -344,7 +350,7 @@ impl SplitManagerContract {
         }
         validate_replacement(&env, &split, &allocations)?;
         put(&env, &DataKey::Allocations(split_id), &allocations);
-        env.events().publish((Symbol::new(&env, "allocation_updated"), split_id, creator), allocations);
+        env.events().publish((Symbol::new(&env, "AllocationUpdated"), split_id, creator), allocations);
         Ok(())
     }
 
@@ -358,7 +364,7 @@ impl SplitManagerContract {
         }
         split.status = SplitStatus::Expired;
         put(&env, &DataKey::Split(split_id), &split);
-        env.events().publish((Symbol::new(&env, "split_expired"), split_id), deadline);
+        env.events().publish((Symbol::new(&env, "SplitExpired"), split_id), deadline);
         Ok(())
     }
 
@@ -374,7 +380,7 @@ impl SplitManagerContract {
             return Err(Error::AlreadyRefunded);
         }
         put(&env, &DataKey::Refunded(split_id, payer.clone()), &true);
-        env.events().publish((Symbol::new(&env, "refund_executed"), split_id, payer), amount);
+        env.events().publish((Symbol::new(&env, "RefundExecuted"), split_id, payer), amount);
         Ok(amount)
     }
 

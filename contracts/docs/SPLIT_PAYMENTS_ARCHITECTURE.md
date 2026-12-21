@@ -70,6 +70,28 @@ only a small record.
 
 ## Operations
 
+### Standardized events
+
+The manager emits one of the following stable event topics only after the
+corresponding state change succeeds. Every event includes the split id in its
+topics; participant events additionally include the participant address, and
+amount-bearing events use base units in the event value.
+
+| Topic | Event value |
+|---|---|
+| `SplitCreated` | `Split` record |
+| `ParticipantAdded`, `ParticipantRemoved` | participant address |
+| `AllocationUpdated` | allocation list |
+| `ContributionMade`, `PartialContributionMade` | amount |
+| `SplitCompleted`, `SplitExpired`, `SplitCancelled` | completion/deadline metadata |
+| `EscrowFunded`, `FundsReleased` | funded/released amount |
+| `RefundExecuted` | refunded amount |
+| `SettlementCompleted` | settlement amount |
+
+Approval governance uses `ApprovalConfigured` and `ApprovalReceived`; these
+carry the operation symbol and current threshold/count so indexers can rebuild
+approval progress without reading contract storage.
+
 ### Creation, participants and allocations (implemented)
 
 `create_split(creator, params) -> id` validates everything, then writes the
