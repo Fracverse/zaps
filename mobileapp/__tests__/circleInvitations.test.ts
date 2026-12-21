@@ -1,7 +1,11 @@
 import {
+  acceptInvitation,
   createCircleInviteLink,
+  declineInvitation,
   fetchCircleInvitations,
+  fetchMyInvitations,
   inviteCircleUser,
+  redeemInvitationLink,
   searchInvitableUsers,
 } from "../src/services/circleInvitations";
 import { apiFetch } from "../src/services/api";
@@ -161,5 +165,49 @@ describe("invitation presentation helpers", () => {
     expect(formatInvitationExpiry(null, now)).toBe("No expiry");
     expect(formatInvitationExpiry("2026-11-30T00:00:00Z", now)).toBe("Expired");
     expect(invitationStatusMeta("accepted").label).toBe("Accepted");
+  });
+});
+
+describe("invitation response endpoints (#1163)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("loads the caller's pending invitations", async () => {
+    mockApiFetch.mockResolvedValueOnce(
+      jsonResponse({ invitations: [{ id: "inv-1" }] })
+    );
+    await expect(fetchMyInvitations()).resolves.toEqual([{ id: "inv-1" }]);
+    expect(String(mockApiFetch.mock.calls[0][0])).toContain(
+      "/api/circles/invitations/mine"
+    );
+  });
+
+  it("posts accept and decline to the invitation", async () => {
+    mockApiFetch.mockResolvedValue(jsonResponse({ status: "accepted" }));
+    await acceptInvitation("inv-1");
+    await declineInvitation("inv-1");
+    expect(String(mockApiFetch.mock.calls[0][0])).toContain(
+      "/api/circles/invitations/inv-1/accept"
+    );
+    expect(String(mockApiFetch.mock.calls[1][0])).toContain(
+      "/api/circles/invitations/inv-1/decline"
+    );
+  });
+
+  it("sends a link token in the body, not the URL", async () => {
+    mockApiFetch.mockResolvedValueOnce(jsonResponse({ status: "accepted" }));
+    await redeemInvitationLink("secret-token");
+    const [url, init] = mockApiFetch.mock.calls[0];
+    expect(String(url)).not.toContain("secret-token");
+    expect(JSON.parse(String(init?.body))).toEqual({ token: "secret-token" });
+  });
+
+  it("reports an expired invitation with the expiry copy", async () => {
+    mockApiFetch.mockResolvedValueOnce(
+      jsonResponse({ error: "invitation_expired" }, 410)
+    );
+    const error = await acceptInvitation("inv-1").catch((e) => e);
+    expect(describeInviteError(error)).toMatch(/has expired/);
   });
 });

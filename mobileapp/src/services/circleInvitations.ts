@@ -6,6 +6,10 @@
  *   GET  /users/search?circle_id=&q=      find Zaps users to invite
  *   POST /:id/invitations                 {invitee} direct invite, {} link invite
  *   GET  /:id/invitations?status=         invitation status list
+ *   GET  /invitations/mine                the caller's pending invitations
+ *   POST /invitations/:id/accept|decline  respond to a direct invitation
+ *   POST /invitations/redeem              {token} accept a link invitation
+ *   GET  /:id                             circle details for an invitation card
  *
  * Search matches usernames and Stellar addresses, plus verified email and
  * phone identifiers (exact match; the backend stores them hashed and never
@@ -15,9 +19,12 @@
 
 import { circleRequest } from "./circleRequest";
 import type {
+  CircleInvitation,
   CircleInvitationPage,
   CreatedCircleInvitation,
   InvitableUserPage,
+  InvitationCircleInfo,
+  InvitationResponseOutcome,
   InvitationStatus,
 } from "../types/circleInvitation";
 
@@ -77,4 +84,65 @@ export function fetchCircleInvitations(
   return circleRequest<CircleInvitationPage>(
     `/api/circles/${enc(circleId)}/invitations?${params.toString()}`
   );
+}
+
+export async function fetchMyInvitations(): Promise<CircleInvitation[]> {
+  const body = await circleRequest<{ invitations: CircleInvitation[] }>(
+    "/api/circles/invitations/mine"
+  );
+  return body.invitations;
+}
+
+export function acceptInvitation(
+  invitationId: string
+): Promise<InvitationResponseOutcome> {
+  return circleRequest<InvitationResponseOutcome>(
+    `/api/circles/invitations/${enc(invitationId)}/accept`,
+    { method: "POST" }
+  );
+}
+
+export function declineInvitation(
+  invitationId: string
+): Promise<InvitationResponseOutcome> {
+  return circleRequest<InvitationResponseOutcome>(
+    `/api/circles/invitations/${enc(invitationId)}/decline`,
+    { method: "POST" }
+  );
+}
+
+/** Accept a shareable-link invitation. The token travels in the body. */
+export function redeemInvitationLink(
+  token: string
+): Promise<InvitationResponseOutcome> {
+  return circleRequest<InvitationResponseOutcome>(
+    "/api/circles/invitations/redeem",
+    { method: "POST", body: JSON.stringify({ token }) }
+  );
+}
+
+/**
+ * Circle details for an invitation card. Private circles answer 403 to
+ * people who are not members yet, so callers must treat a failure as
+ * "details unavailable" rather than an error.
+ */
+export async function fetchInvitationCircle(
+  circleId: string
+): Promise<InvitationCircleInfo> {
+  const body = await circleRequest<{
+    id: string;
+    name: string;
+    description?: string | null;
+    visibility: string;
+    member_count: number;
+    caller_is_member: boolean;
+  }>(`/api/circles/${enc(circleId)}`);
+  return {
+    id: body.id,
+    name: body.name,
+    description: body.description ?? null,
+    visibility: body.visibility,
+    member_count: body.member_count,
+    caller_is_member: body.caller_is_member,
+  };
 }

@@ -118,3 +118,30 @@ export function describeInviteError(error: unknown): string {
     ? "Only circle admins and moderators can invite members."
     : info.message;
 }
+
+/** A pending invitation whose expiry has passed, or one the server marks expired. */
+export function isInvitationExpired(
+  invitation: Pick<CircleInvitation, "status" | "expires_at">,
+  now: Date = new Date()
+): boolean {
+  if (invitation.status === "expired") return true;
+  if (!invitation.expires_at) return false;
+  const expires = new Date(invitation.expires_at).getTime();
+  return !Number.isNaN(expires) && expires <= now.getTime();
+}
+
+/** Route of the circle dashboard that accepted users are sent to. */
+export function circleDashboardPath(circleId: string): string {
+  return `/circles/${encodeURIComponent(circleId)}`;
+}
+
+/** True when the failure means the caller already belongs to the circle. */
+export function isAlreadyMemberError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const body = (error as { body?: unknown }).body;
+  return (
+    !!body &&
+    typeof body === "object" &&
+    (body as { error?: unknown }).error === "already_member"
+  );
+}

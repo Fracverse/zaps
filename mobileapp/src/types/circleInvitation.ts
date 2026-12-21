@@ -58,3 +58,24 @@ export interface CircleInvitationPage {
   page: number;
   per_page: number;
 }
+
+/** Result of accepting or declining an invitation. */
+export interface InvitationResponseOutcome {
+  invitation_id: string;
+  circle_id: string;
+  status: InvitationStatus;
+  /** True when the same response had already been recorded. */
+  already_processed: boolean;
+  /** True when this request created the membership. */
+  membership_created: boolean;
+}
+
+/** The circle fields an invitation card shows (subset of GET /api/circles/:id). */
+export interface InvitationCircleInfo {
+  id: string;
+  name: string;
+  description: string | null;
+  visibility: string;
+  member_count: number;
+  caller_is_member: boolean;
+}

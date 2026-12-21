@@ -326,6 +326,17 @@ export default function CircleNotificationCenterScreen() {
         </TouchableOpacity>
       </View>
 
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel="View circle invitations"
+        onPress={() => router.push("/circles/invitations" as never)}
+        style={styles.invitationsLink}
+      >
+        <Ionicons name="mail-unread-outline" size={18} color={COLORS.primary} />
+        <Text style={styles.invitationsLinkText}>Circle invitations</Text>
+        <Ionicons name="chevron-forward" size={16} color={COLORS.primary} />
+      </TouchableOpacity>
+
       {unauthorized ? (
         <View style={styles.centered} accessibilityRole="alert">
           <Ionicons
@@ -462,6 +473,22 @@ const styles = StyleSheet.create({
     height: 44,
     justifyContent: "center",
     alignItems: "center",
+  },
+  invitationsLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: COLORS.white,
+    borderBottomWidth: 1,
+    borderBottomColor: "#E9EEEB",
+  },
+  invitationsLinkText: {
+    flex: 1,
+    color: COLORS.primary,
+    fontFamily: "Outfit_500Medium",
+    fontSize: 14,
   },
   headerTitle: {
     color: COLORS.primary,
