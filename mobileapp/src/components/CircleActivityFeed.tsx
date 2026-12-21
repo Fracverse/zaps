@@ -10,18 +10,21 @@ import {
 } from "react-native";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { COLORS } from "../constants/colors";
+import { fetchCircleActivity } from "../services/circleService";
+import { isCircleActivityEvent } from "../services/circleRealtime";
+import { useCircleRealtime } from "../hooks/useCircleRealtime";
+import { mergeUniqueById } from "../utils/circleOperations";
+import type { CircleActivity } from "../types/circleActivity";
 import {
-  ActivityFeedFilter,
-  ActivityFeedItem,
-  ActivitySelectionMode,
-  CircleAnnouncement,
-  CirclePolicy,
-  CircleRole,
-  DEFAULT_CIRCLE_POLICY,
-} from "../types/circle";
-import { formatDate } from "../utils/formatting";
-import { CircleActivityFeedFilters } from "./CircleActivityFeedFilters";
-import { CircleAnnouncementCard } from "./CircleAnnouncementCard";
+  CircleEmptyState,
+  CircleErrorState,
+  CircleLoadingState,
+} from "./CircleStateViews";
+import {
+  logCircleError,
+  toCircleErrorInfo,
+  type CircleErrorInfo,
+} from "../utils/circleErrors";
 
 interface CircleActivityFeedProps {
   items: ActivityFeedItem[];
@@ -40,11 +43,8 @@ interface CircleActivityFeedProps {
   onRemoveFilter: (filter: ActivityFeedFilter) => void;
   onClearFilters: () => void;
   onRefresh?: () => void;
-  onLoadMore?: () => void;
-  onRetry?: () => void;
-  onPressTransaction?: (item: ActivityFeedItem) => void;
-  onEditAnnouncement?: (announcement: CircleAnnouncement) => void;
-  onDeleteAnnouncement?: (announcement: CircleAnnouncement) => void;
+  /** Optional next step shown when the circle has no activity yet. */
+  emptyAction?: { label: string; onPress: () => void };
 }
 
 function getActivityVisual(type: ActivityFeedFilter): {
@@ -197,13 +197,16 @@ export function CircleActivityFeed({
   onRemoveFilter,
   onClearFilters,
   onRefresh,
-  onLoadMore,
-  onRetry,
-  onPressTransaction,
-  onEditAnnouncement,
-  onDeleteAnnouncement,
+  emptyAction,
 }: CircleActivityFeedProps) {
-  const hasActiveFilters = selectedFilters.length > 0;
+  const requestId = useRef(0);
+  const [activities, setActivities] = useState<CircleActivity[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<CircleErrorInfo | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const renderItem = useCallback(
     ({ item }: { item: ActivityFeedItem }) => {
@@ -225,18 +228,38 @@ export function CircleActivityFeed({
           isPinned: Boolean(item.metadata?.isPinned),
         };
 
-        return (
-          <View style={styles.rowWrap}>
-            <CircleAnnouncementCard
-              announcement={announcement}
-              viewerRole={viewerRole}
-              viewerUserId={viewerUserId}
-              policy={policy}
-              onEdit={item.announcement ? onEditAnnouncement : undefined}
-              onDelete={item.announcement ? onDeleteAnnouncement : undefined}
-            />
-          </View>
+      if (isInitialLoad) {
+        setLoading(true);
+        setError(null);
+        setCursor(null);
+        setActivities([]);
+      }
+
+      try {
+        const page = await fetchCircleActivity(
+          circleId,
+          append ? cursor : null,
+          20
         );
+        if (currentRequestId !== requestId.current) return;
+
+        if (append) {
+          setActivities((prev) => [...prev, ...page.activities]);
+        } else {
+          setActivities(page.activities);
+        }
+        setCursor(page.cursor);
+        setHasMore(page.has_more);
+      } catch (loadError) {
+        if (currentRequestId !== requestId.current) return;
+        logCircleError("circle activity load", loadError);
+        setError(toCircleErrorInfo(loadError));
+      } finally {
+        if (currentRequestId === requestId.current) {
+          setLoading(false);
+          setRefreshing(false);
+          setLoadingMore(false);
+        }
       }
 
       return (
@@ -260,130 +283,134 @@ export function CircleActivityFeed({
     ]
   );
 
-  const ListHeader = (
-    <View style={styles.headerBlock}>
-      {headerContent}
-      <View style={styles.feedHeadingRow}>
-        <Text style={styles.feedHeading}>Activity Feed</Text>
-      </View>
-      <CircleActivityFeedFilters
-        selectedFilters={selectedFilters}
-        selectionMode={selectionMode}
-        onToggleFilter={onToggleFilter}
-        onRemoveFilter={onRemoveFilter}
-        onClearAll={onClearFilters}
-      />
-    </View>
-  );
+  useEffect(() => {
+    void loadActivities();
+    return () => {
+      requestId.current += 1;
+    };
+  }, [circleId]);
 
-  const ListFooter = () => {
-    if (loadingMore) {
-      return (
-        <View style={styles.footerLoader}>
-          <ActivityIndicator size="small" color={COLORS.primary} />
-        </View>
-      );
+  // Silent refresh of the first page for live updates and the polling fallback.
+  // Fresh items go first and existing items are kept once each (deduped by id),
+  // so the list is never cleared and no activity appears twice.
+  const refreshInFlight = useRef(false);
+  const refreshPending = useRef(false);
+  const refreshFirstPage = useCallback(async () => {
+    if (refreshInFlight.current) {
+      refreshPending.current = true;
+      return;
     }
-    if (hasMore && onLoadMore && items.length > 0) {
-      return (
-        <TouchableOpacity
-          style={styles.loadMoreBtn}
-          onPress={onLoadMore}
-          accessibilityRole="button"
-          testID="load-more-activity-button"
-        >
-          <Text style={styles.loadMoreText}>Load more activity</Text>
-        </TouchableOpacity>
-      );
+    refreshInFlight.current = true;
+    try {
+      const page = await fetchCircleActivity(circleId, null, 20);
+      setActivities((prev) => mergeUniqueById(page.activities, prev));
+      setError(null);
+    } catch (refreshError) {
+      // Keep the list on screen; the next event or fallback tick retries.
+      logCircleError("circle activity refresh", refreshError);
+    } finally {
+      refreshInFlight.current = false;
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        void refreshFirstPage();
+      }
     }
-    return null;
+  }, [circleId]);
+
+  const { status: realtimeStatus } = useCircleRealtime({
+    circleId,
+    onEvent: (event) => {
+      if (isCircleActivityEvent(event.type)) void refreshFirstPage();
+    },
+    onFallbackRefresh: () => void refreshFirstPage(),
+  });
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await loadActivities(false);
+    onRefresh?.();
   };
 
-  const ListEmpty = () => {
-    if (loading) {
-      return (
-        <View style={styles.stateBox} testID="activity-loading-state">
-          <ActivityIndicator size="large" color={COLORS.primary} />
-          <Text style={styles.stateSubtitle}>Loading circle activity…</Text>
-        </View>
-      );
+  const handleLoadMore = async () => {
+    if (hasMore && !loadingMore && !loading) {
+      setLoadingMore(true);
+      await loadActivities(true);
     }
+  };
 
-    if (error) {
-      return (
-        <View style={styles.stateBox} testID="activity-error-state">
-          <Ionicons name="cloud-offline-outline" size={40} color="#9CA3AF" />
-          <Text style={styles.stateTitle}>Unable to load activity</Text>
-          <Text style={styles.stateSubtitle}>{error}</Text>
-          {onRetry ? (
-            <TouchableOpacity
-              style={styles.stateActionBtn}
-              onPress={onRetry}
-              accessibilityRole="button"
-            >
-              <Text style={styles.stateActionText}>Retry</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
-      );
-    }
+  if (loading) {
+    return <CircleLoadingState label="Loading activities..." />;
+  }
+
+  if (error && activities.length === 0) {
+    return (
+      <CircleErrorState error={error} onRetry={() => void loadActivities()} />
+    );
+  }
 
     return (
-      <View style={styles.stateBox} testID="activity-empty-state">
-        <Feather name="inbox" size={44} color="#D1D5DB" />
-        <Text style={styles.stateTitle}>
-          {hasActiveFilters
-            ? "No matching activity found"
-            : "No activity yet"}
-        </Text>
-        <Text style={styles.stateSubtitle}>
-          {hasActiveFilters
-            ? "No circle activity matches the selected filters. Try removing a filter or clearing all filters."
-            : "Contributions, announcements, goals, and payouts will appear here."}
-        </Text>
-        {hasActiveFilters ? (
-          <TouchableOpacity
-            style={styles.stateActionBtn}
-            onPress={onClearFilters}
-            accessibilityRole="button"
-            testID="empty-state-clear-filters-button"
-          >
-            <Text style={styles.stateActionText}>Clear filters</Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
+      <CircleEmptyState
+        icon="chatbubbles-outline"
+        title="No activity yet"
+        message="Joins, contributions, goals and payouts will appear here as the circle gets going."
+        actionLabel={emptyAction?.label}
+        onAction={emptyAction?.onPress}
+      />
     );
   };
 
   return (
-    <FlatList
-      data={items}
-      keyExtractor={(item) => item.id}
-      renderItem={renderItem}
-      ListHeaderComponent={ListHeader}
-      ListEmptyComponent={ListEmpty}
-      ListFooterComponent={ListFooter}
-      contentContainerStyle={styles.listContent}
-      showsVerticalScrollIndicator={false}
-      onEndReached={hasMore && !loading && !loadingMore ? onLoadMore : undefined}
-      onEndReachedThreshold={0.3}
-      refreshControl={
-        onRefresh ? (
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={COLORS.primary}
-            colors={[COLORS.primary]}
+    <>
+      {realtimeStatus === "reconnecting" ? (
+        <Text style={styles.liveBanner} accessibilityRole="text">
+          Reconnecting to live updates. Showing the latest activity.
+        </Text>
+      ) : null}
+      <FlatList
+        data={activities}
+        keyExtractor={(item) => item.id}
+        renderItem={({ item }) => (
+          <ActivityItem
+            activity={item}
+            onPress={() => onActivityPress?.(item)}
           />
-        ) : undefined
-      }
-    />
+        )}
+        onRefresh={handleRefresh}
+        refreshing={refreshing}
+        onEndReached={handleLoadMore}
+        onEndReachedThreshold={0.3}
+        ListFooterComponent={
+          loadingMore ? (
+            <View
+              style={styles.footerLoader}
+              accessibilityRole="status"
+              accessibilityLabel="Loading more activities"
+            >
+              <ActivityIndicator size="small" color={COLORS.primary} />
+            </View>
+          ) : null
+        }
+        scrollIndicatorInsets={{ right: 1 }}
+      />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  listContent: {
-    paddingBottom: 32,
+  liveBanner: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: "#666",
+    backgroundColor: "#FFF7E6",
+    textAlign: "center",
+  },
+  centered: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 20,
+    minHeight: 200,
   },
   headerBlock: {
     paddingBottom: 8,

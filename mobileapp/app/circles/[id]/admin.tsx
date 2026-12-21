@@ -23,6 +23,7 @@ import {
   reviewMembershipRequest,
 } from "../../../src/services/circleService";
 import type { CircleAdminOverview } from "../../../src/types/circle";
+import { circleErrorMessage } from "../../../src/utils/circleErrors";
 
 export default function CircleAdminControlsScreen() {
   const router = useRouter();
@@ -48,7 +49,7 @@ export default function CircleAdminControlsScreen() {
       setOverview(data);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Unable to load admin controls."
+        circleErrorMessage(err, "circle admin")
       );
     } finally {
       setLoading(false);
@@ -169,7 +170,7 @@ export default function CircleAdminControlsScreen() {
       );
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Unable to publish announcement."
+        circleErrorMessage(err, "circle admin")
       );
     }
   };

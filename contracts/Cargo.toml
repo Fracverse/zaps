@@ -1,15 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "contracts/social_payment",
-    "contracts/user_registry",
-    "contracts/naira_token",
-    "contracts/social_graph",
-    "contracts/allbridge_receiver",
-    "contracts/yield_vault",
     "contracts/circles",
-    "contracts/split_registry",
-    "contracts/split_manager",
+    "contracts/circle",
+    "contracts/circle_factory",
 ]
 
 [profile.release]

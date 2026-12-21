@@ -11,4 +11,4 @@ soroban-sdk = "20.0.0"
 
 [dev-dependencies]
 soroban-sdk = { version = "20.0.0", features = ["testutils"] }
-zaps-circle = { path = "../circle" }
+zaps-circle = { path = "../circle", features = ["testutils"] }

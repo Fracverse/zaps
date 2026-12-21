@@ -34,6 +34,7 @@ import {
   truncateReference,
   upsertMembershipRequest,
 } from "../../../src/utils/circleOperations";
+import { circleErrorMessage } from "../../../src/utils/circleErrors";
 
 type RequestStatusFilter = "ALL" | MembershipRequestStatus;
 
@@ -165,9 +166,7 @@ export default function CircleMembershipRequestsScreen() {
           );
         } else {
           setError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load membership requests."
+            circleErrorMessage(err, "membership requests")
           );
         }
       } finally {
@@ -196,9 +195,7 @@ export default function CircleMembershipRequestsScreen() {
       await loadAdminRequests(circleId, nextFilter, 1, false);
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to filter membership requests."
+        circleErrorMessage(err, "membership requests")
       );
     } finally {
       setLoading(false);
@@ -217,9 +214,7 @@ export default function CircleMembershipRequestsScreen() {
       await loadAdminRequests(circleId, filter, page + 1, true);
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load additional requests."
+        circleErrorMessage(err, "membership requests")
       );
     } finally {
       setLoadingMore(false);
@@ -258,9 +253,7 @@ export default function CircleMembershipRequestsScreen() {
         if (latest) setMyRequest(latest);
       } else {
         setSubmitError(
-          err instanceof Error
-            ? err.message
-            : "Unable to submit membership request."
+          circleErrorMessage(err, "membership requests")
         );
       }
     } finally {
@@ -300,9 +293,7 @@ export default function CircleMembershipRequestsScreen() {
       setReviewReason("");
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to update membership request."
+        circleErrorMessage(err, "membership requests")
       );
     } finally {
       setProcessingIds((prev) => {

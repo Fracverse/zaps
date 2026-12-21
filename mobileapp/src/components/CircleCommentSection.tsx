@@ -11,13 +11,13 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { COLORS } from "../constants/colors";
 import {
-  CircleServiceError,
   fetchActivityComments,
   addCircleComment,
   updateCircleComment,
   deleteCircleComment,
 } from "../services/circleService";
 import type { CircleComment } from "../types/circleActivity";
+import { circleErrorMessage } from "../utils/circleErrors";
 
 interface CircleCommentSectionProps {
   activityId: string;
@@ -129,11 +129,7 @@ export function CircleCommentSection({
     } catch (loadError) {
       if (currentRequestId !== requestId.current) return;
       setError(
-        loadError instanceof CircleServiceError
-          ? loadError.message
-          : loadError instanceof Error
-            ? loadError.message
-            : "Unable to load comments"
+        circleErrorMessage(loadError, "circle comments")
       );
     } finally {
       if (currentRequestId === requestId.current) {
@@ -165,11 +161,7 @@ export function CircleCommentSection({
       onCommentAdded?.();
     } catch (error) {
       setSubmitError(
-        error instanceof CircleServiceError
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : "Failed to add comment"
+        circleErrorMessage(error, "circle comments")
       );
     } finally {
       setSubmitting(false);
@@ -197,11 +189,7 @@ export function CircleCommentSection({
       setEditingContent("");
     } catch (error) {
       setSubmitError(
-        error instanceof CircleServiceError
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : "Failed to update comment"
+        circleErrorMessage(error, "circle comments")
       );
     } finally {
       setSubmitting(false);
@@ -215,11 +203,7 @@ export function CircleCommentSection({
       setComments((prev) => prev.filter((c) => c.id !== commentId));
     } catch (error) {
       setSubmitError(
-        error instanceof CircleServiceError
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : "Failed to delete comment"
+        circleErrorMessage(error, "circle comments")
       );
     } finally {
       setDeletingId(null);

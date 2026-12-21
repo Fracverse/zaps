@@ -3,7 +3,7 @@
 //! Zaps Circles: pooled contributions with payout limits, multi-member approval
 //! governance, asset-specific balance management, and membership exit rules.
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, Vec,
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol, Vec,
 };
 
 #[contracterror]
@@ -753,7 +753,7 @@ impl CircleContract {
         save(&env, circle_id, &circle);
 
         env.storage().persistent().set(&Key::CirclePause(circle_id), &true);
-        env.events().publish((symbol_short!("emrg_pause"), circle_id), emergency_admin);
+        env.events().publish((Symbol::new(&env, "emrg_pause"), circle_id), emergency_admin);
         Ok(())
     }
 
@@ -787,7 +787,7 @@ impl CircleContract {
         if admin != c.admin && admin != c.emergency_admin {
             return Err(Error::Unauthorized);
         }
-        c.emergency_admin = new_emergency_admin;
+        c.emergency_admin = new_emergency_admin.clone();
         save(&env, circle_id, &c);
         env.events().publish((symbol_short!("emrg_adm"), circle_id), new_emergency_admin);
         Ok(())
@@ -846,7 +846,7 @@ impl CircleContract {
         // Record this backup admin's approval
         env.storage().persistent().set(&Key::RecoveryApproval(circle_id, initiator.clone()), &true);
 
-        env.events().publish((symbol_short!("rcvry_init"), circle_id), initiator);
+        env.events().publish((Symbol::new(&env, "rcvry_init"), circle_id), initiator);
         Ok(())
     }
 
@@ -885,7 +885,7 @@ impl CircleContract {
             }
         }
 
-        env.events().publish((symbol_short!("rcvry_appr"), circle_id), approval_count);
+        env.events().publish((Symbol::new(&env, "rcvry_appr"), circle_id), approval_count);
 
         // Check if threshold met
         Ok(approval_count >= c.recovery_threshold)
@@ -929,7 +929,7 @@ impl CircleContract {
 
         // Execute recovery: transfer admin rights
         let old_admin = c.admin;
-        c.admin = new_admin;
+        c.admin = new_admin.clone();
         c.recovery_in_progress = false;
         save(&env, circle_id, &c);
 
@@ -938,7 +938,7 @@ impl CircleContract {
             env.storage().persistent().remove(&Key::RecoveryApproval(circle_id, backup));
         }
 
-        env.events().publish((symbol_short!("rcvry_exec"), circle_id), (old_admin, new_admin));
+        env.events().publish((Symbol::new(&env, "rcvry_exec"), circle_id), (old_admin, new_admin));
         Ok(())
     }
 
@@ -1153,7 +1153,7 @@ impl CircleContract {
         check_governance(threshold, &c.approvers)?;
         c.threshold = threshold;
         save(&env, id, &c);
-        env.events().publish((symbol_short!("gov_thresh"), id), threshold);
+        env.events().publish((Symbol::new(&env, "gov_thresh"), id), threshold);
         Ok(())
     }
 

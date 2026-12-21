@@ -142,11 +142,24 @@ pub async fn create_comment(
     .unwrap_or(None);
 
     match id {
-        Some(id) => (
-            StatusCode::CREATED,
-            Json(serde_json::json!({ "id": id, "status": "created" })),
-        )
-            .into_response(),
+        Some(id) => {
+            state.hub.publish(
+                circle_id,
+                "comment.created",
+                serde_json::json!({
+                    "circle_id": circle_id,
+                    "activity_id": activity_id,
+                    "comment_id": id,
+                    "member": auth.address,
+                }),
+                false,
+            );
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({ "id": id, "status": "created" })),
+            )
+                .into_response()
+        }
         None => error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
     }
 }

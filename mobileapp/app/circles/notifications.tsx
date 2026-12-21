@@ -26,6 +26,7 @@ import {
   mergeUniqueById,
   resolveNotificationRoute,
 } from "../../src/utils/circleOperations";
+import { circleErrorMessage } from "../../src/utils/circleErrors";
 
 type NotificationTab = "ALL" | "UNREAD";
 
@@ -102,9 +103,7 @@ export default function CircleNotificationCenterScreen() {
           setError("Sign in to view your circle notifications.");
         } else {
           setError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load circle notifications."
+            circleErrorMessage(err, "circle notifications")
           );
         }
       } finally {
@@ -157,9 +156,7 @@ export default function CircleNotificationCenterScreen() {
       setNotifications(previousItems);
       setUnreadCount(previousUnread);
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to mark notification as read."
+        circleErrorMessage(err, "circle notifications")
       );
     }
   };
@@ -182,9 +179,7 @@ export default function CircleNotificationCenterScreen() {
       }
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to mark all notifications as read."
+        circleErrorMessage(err, "circle notifications")
       );
     } finally {
       setMarkingAll(false);

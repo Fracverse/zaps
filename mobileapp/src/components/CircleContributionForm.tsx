@@ -12,7 +12,6 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { COLORS } from "../constants/colors";
 import {
-  CircleServiceError,
   getContributionRequirements,
   submitContribution,
 } from "../services/circleService";
@@ -20,6 +19,7 @@ import type {
   ContributionData,
   ContributionResponse,
 } from "../types/circleActivity";
+import { circleErrorMessage } from "../utils/circleErrors";
 
 interface CircleContributionFormProps {
   circleId: string;
@@ -68,11 +68,7 @@ export function CircleContributionForm({
     } catch (loadError) {
       if (currentRequestId !== requestId.current) return;
       setError(
-        loadError instanceof CircleServiceError
-          ? loadError.message
-          : loadError instanceof Error
-            ? loadError.message
-            : "Unable to load contribution requirements"
+        circleErrorMessage(loadError, "circle contribution")
       );
     } finally {
       if (currentRequestId === requestId.current) {
@@ -155,11 +151,7 @@ export function CircleContributionForm({
     } catch (submitFailure) {
       setTransactionStatus("FAILED");
       setSubmitError(
-        submitFailure instanceof CircleServiceError
-          ? submitFailure.message
-          : submitFailure instanceof Error
-            ? submitFailure.message
-            : "Failed to submit contribution"
+        circleErrorMessage(submitFailure, "circle contribution")
       );
     } finally {
       setSubmitting(false);

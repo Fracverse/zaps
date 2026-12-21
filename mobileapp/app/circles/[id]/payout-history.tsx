@@ -12,12 +12,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { Button } from "../../../src/components/Button";
-import { COLORS } from "../../../src/constants/colors";
 import {
-  CircleServiceError,
-  fetchCirclePayoutHistory,
-} from "../../../src/services/circleService";
+  CircleEmptyState,
+  CircleErrorState,
+  CircleLoadingState,
+} from "../../../src/components/CircleStateViews";
+import { COLORS } from "../../../src/constants/colors";
+import { fetchCirclePayoutHistory } from "../../../src/services/circleService";
 import type {
   CirclePayoutApprovalStatus,
   CirclePayoutRecord,
@@ -32,6 +33,12 @@ import {
   mergeUniqueById,
   truncateReference,
 } from "../../../src/utils/circleOperations";
+import {
+  MISSING_CIRCLE_ERROR,
+  logCircleError,
+  toCircleErrorInfo,
+  type CircleErrorInfo,
+} from "../../../src/utils/circleErrors";
 
 const STATUS_FILTERS: { label: string; value: PayoutStatusFilter }[] = [
   { label: "All", value: "ALL" },
@@ -81,7 +88,7 @@ export default function CirclePayoutHistoryScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<CircleErrorInfo | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
   const [selectedPayout, setSelectedPayout] =
     useState<CirclePayoutRecord | null>(null);
@@ -95,13 +102,13 @@ export default function CirclePayoutHistoryScreen() {
       const currentSeq = ++requestSeq.current;
 
       if (!circleId) {
-        setError("Circle identifier is missing.");
+        setError(MISSING_CIRCLE_ERROR);
         setLoading(false);
         return;
       }
 
       if (!append) {
-        setError("");
+        setError(null);
         setUnauthorized(false);
       }
 
@@ -120,24 +127,13 @@ export default function CirclePayoutHistoryScreen() {
         setHasMore(result.has_more);
       } catch (err) {
         if (currentSeq !== requestSeq.current) return;
-        if (
-          err instanceof CircleServiceError &&
-          (err.statusCode === 401 || err.statusCode === 403)
-        ) {
+        logCircleError("payout history load", err);
+        const info = toCircleErrorInfo(err);
+        if (info.kind === "unauthorized" || info.kind === "forbidden") {
           setPayouts([]);
           setUnauthorized(true);
-          setError(
-            err.statusCode === 401
-              ? "Sign in to view circle payout history."
-              : "Only authorized circle members can access payout records."
-          );
-        } else {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load payout history."
-          );
         }
+        setError(info);
       } finally {
         if (currentSeq === requestSeq.current) {
           setLoading(false);
@@ -288,8 +284,8 @@ export default function CirclePayoutHistoryScreen() {
             size={46}
             color={COLORS.primary}
           />
-          <Text style={styles.emptyTitle}>Access Restricted</Text>
-          <Text style={styles.errorText}>{error}</Text>
+          <Text style={styles.emptyTitle}>{error?.title ?? "Access Restricted"}</Text>
+          <Text style={styles.errorText}>{error?.message}</Text>
         </View>
       ) : (
         <>
@@ -323,24 +319,12 @@ export default function CirclePayoutHistoryScreen() {
           </ScrollView>
 
           {loading ? (
-            <View style={styles.centered}>
-              <ActivityIndicator size="large" color={COLORS.primary} />
-              <Text style={styles.mutedText}>Loading payout records...</Text>
-            </View>
+            <CircleLoadingState label="Loading payout records..." />
           ) : error && visiblePayouts.length === 0 ? (
-            <View style={styles.centered} accessibilityRole="alert">
-              <Ionicons
-                name="alert-circle-outline"
-                size={44}
-                color={COLORS.primary}
-              />
-              <Text style={styles.errorText}>{error}</Text>
-              <Button
-                title="Try again"
-                onPress={() => void loadPayouts(filter, 1, false)}
-                style={styles.retryBtn}
-              />
-            </View>
+            <CircleErrorState
+              error={error}
+              onRetry={() => void loadPayouts(filter, 1, false)}
+            />
           ) : (
             <FlatList
               data={visiblePayouts}
@@ -356,15 +340,19 @@ export default function CirclePayoutHistoryScreen() {
               onEndReached={() => void handleLoadMore()}
               onEndReachedThreshold={0.3}
               ListEmptyComponent={
-                <View style={styles.centered}>
-                  <Ionicons name="cash-outline" size={44} color="#9CA3AF" />
-                  <Text style={styles.emptyTitle}>No payouts found</Text>
-                  <Text style={styles.mutedText}>
-                    {filter === "ALL"
+                <CircleEmptyState
+                  icon="cash-outline"
+                  title="No payouts found"
+                  message={
+                    filter === "ALL"
                       ? "No payout requests have been recorded for this circle yet."
-                      : `There are no ${filter.toLowerCase()} payouts right now.`}
-                  </Text>
-                </View>
+                      : `There are no ${filter.toLowerCase()} payouts right now.`
+                  }
+                  actionLabel={
+                    unauthorized ? undefined : "Request a payout"
+                  }
+                  onAction={() => router.push(`/circles/${circleId}/payout-request`)}
+                />
               }
               ListFooterComponent={
                 loadingMore ? (

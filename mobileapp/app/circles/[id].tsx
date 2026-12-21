@@ -14,6 +14,10 @@ import { Button } from "../../src/components/Button";
 import { CircleSavingsProgress } from "../../src/components/CircleSavingsProgress";
 import { COLORS } from "../../src/constants/colors";
 import {
+  getCircleOnboardingStatus,
+  setCircleOnboardingStatus,
+} from "../../src/services/circleOnboarding";
+import {
   CircleServiceError,
   fetchCirclePreview,
   joinCircle,
@@ -40,6 +44,23 @@ function CirclePreviewScreen() {
   const [error, setError] = useState("");
   const [unauthorized, setUnauthorized] = useState(false);
   const [joinError, setJoinError] = useState("");
+  // First-run invitation to the circles guide. Never blocks the screen.
+  const [showIntro, setShowIntro] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getCircleOnboardingStatus().then((status) => {
+      if (active) setShowIntro(status === null);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const dismissIntro = () => {
+    setShowIntro(false);
+    void setCircleOnboardingStatus("skipped");
+  };
 
   const loadCircle = useCallback(async () => {
     const currentRequestId = ++requestId.current;
@@ -199,6 +220,36 @@ function CirclePreviewScreen() {
           />
         </TouchableOpacity>
       </View>
+
+      {showIntro ? (
+        <View style={styles.introBanner} accessibilityRole="summary">
+          <Text style={styles.introTitle}>New to circles?</Text>
+          <Text style={styles.introBody}>
+            Take a short guide to how circles, contributions and payouts work.
+          </Text>
+          <View style={styles.introActions}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Not now, dismiss circles guide"
+              onPress={dismissIntro}
+              style={styles.introSecondary}
+            >
+              <Text style={styles.introSecondaryText}>Not now</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Show me the circles guide"
+              onPress={() => {
+                dismissIntro();
+                router.push("/circles/onboarding");
+              }}
+              style={styles.introPrimary}
+            >
+              <Text style={styles.introPrimaryText}>Show me</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
 
       <ScrollView
         contentContainerStyle={styles.content}
@@ -624,6 +675,26 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 }
 
 const styles = StyleSheet.create({
+  introBanner: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: "#EEF5F5",
+    gap: 6,
+  },
+  introTitle: { fontSize: 15, fontWeight: "700", color: COLORS.primary },
+  introBody: { fontSize: 13, color: "#333", lineHeight: 18 },
+  introActions: { flexDirection: "row", justifyContent: "flex-end", gap: 12, marginTop: 4 },
+  introSecondary: { paddingVertical: 8, paddingHorizontal: 12 },
+  introSecondaryText: { color: "#666", fontWeight: "600" },
+  introPrimary: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    backgroundColor: COLORS.primary,
+  },
+  introPrimaryText: { color: COLORS.white, fontWeight: "600" },
   container: {
     flex: 1,
     backgroundColor: "#F7F9F8",
