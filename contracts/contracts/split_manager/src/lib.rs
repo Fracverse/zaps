@@ -131,6 +131,18 @@ pub struct BillItem {
 }
 
 #[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChargeMethod { Equal = 0, Proportional = 1 }
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdditionalCharge {
+    pub label: Symbol,
+    pub amount: i128,
+    pub method: ChargeMethod,
+}
+
+#[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Admin,
@@ -140,6 +152,8 @@ enum DataKey {
     Allocations(u64),
     Participants(u64),
     Items(u64),
+    BaseAllocations(u64),
+    Charges(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
     /// Whether the creator has finalized the allocation configuration.
@@ -302,6 +316,7 @@ impl SplitManagerContract {
         }
         validate_allocation_records(&env, &split, &allocations)?;
         put(&env, &DataKey::Allocations(split_id), &allocations);
+        put(&env, &DataKey::BaseAllocations(split_id), &allocations);
         Ok(())
     }
 
@@ -381,11 +396,45 @@ impl SplitManagerContract {
         }
         put(&env, &DataKey::Items(split_id), &items);
         put(&env, &DataKey::Allocations(split_id), &allocations);
+        put(&env, &DataKey::BaseAllocations(split_id), &allocations);
         Ok(())
     }
 
     pub fn get_itemized_items(env: Env, split_id: u64) -> Result<Vec<BillItem>, Error> {
         read(&env, &DataKey::Items(split_id)).ok_or(Error::SplitNotFound)
+    }
+
+    pub fn set_additional_charges(
+        env: Env,
+        split_id: u64,
+        creator: Address,
+        charges: Vec<AdditionalCharge>,
+    ) -> Result<(), Error> {
+        creator.require_auth();
+        let split = Self::get_split(env.clone(), split_id)?;
+        if split.creator != creator { return Err(Error::InvalidAllocation); }
+        let base: Vec<Allocation> = read(&env, &DataKey::BaseAllocations(split_id))
+            .ok_or(Error::SplitNotFound)?;
+        let mut result = base.clone();
+        let mut total_charges = 0i128;
+        for charge in charges.iter() {
+            if charge.amount <= 0 { return Err(Error::InvalidAmount); }
+            total_charges = total_charges.checked_add(charge.amount).ok_or(Error::InvalidAmount)?;
+            match charge.method {
+                ChargeMethod::Equal => add_equal_charge(&mut result, charge.amount),
+                ChargeMethod::Proportional => add_proportional_charge(&mut result, &base, charge.amount)?,
+            }
+        }
+        let expected = split.total_amount.checked_add(total_charges).ok_or(Error::InvalidAmount)?;
+        let actual: i128 = result.iter().map(|a| a.amount).sum();
+        if actual != expected { return Err(Error::AllocationMismatch); }
+        put(&env, &DataKey::Charges(split_id), &charges);
+        put(&env, &DataKey::Allocations(split_id), &result);
+        Ok(())
+    }
+
+    pub fn get_additional_charges(env: Env, split_id: u64) -> Result<Vec<AdditionalCharge>, Error> {
+        read(&env, &DataKey::Charges(split_id)).ok_or(Error::SplitNotFound)
     }
 }
 
@@ -479,6 +528,39 @@ fn split_participant(env: &Env, split_id: u64, participant: &Address) -> bool {
     read::<Vec<Address>>(env, &DataKey::Participants(split_id))
         .map(|participants| participants.iter().any(|p| p == *participant))
         .unwrap_or(false)
+}
+
+fn add_equal_charge(allocations: &mut Vec<Allocation>, amount: i128) {
+    let count = allocations.len() as i128;
+    let base = amount / count;
+    let remainder = amount % count;
+    for (index, mut allocation) in allocations.iter().enumerate() {
+        allocation.amount += base + if (index as i128) < remainder { 1 } else { 0 };
+        allocations.set(index as u32, allocation);
+    }
+}
+
+fn add_proportional_charge(
+    allocations: &mut Vec<Allocation>,
+    base: &Vec<Allocation>,
+    amount: i128,
+) -> Result<(), Error> {
+    let total: i128 = base.iter().map(|a| a.amount).sum();
+    if total <= 0 { return Err(Error::InvalidAllocation); }
+    let mut assigned = 0i128;
+    for (index, (allocation, original)) in allocations.iter().zip(base.iter()).enumerate() {
+        let share = amount.checked_mul(original.amount).ok_or(Error::InvalidAmount)? / total;
+        assigned += share;
+        let mut updated = allocation;
+        updated.amount += share;
+        allocations.set(index as u32, updated);
+    }
+    let remainder = amount - assigned;
+    if remainder > 0 {
+        let first = allocations.get(0).ok_or(Error::InvalidAllocation)?;
+        allocations.set(0, Allocation { participant: first.participant, amount: first.amount + remainder });
+    }
+    Ok(())
 }
 
 /// Divide `total` equally in steps of `ROUNDING_UNIT`. Leftover units go one
