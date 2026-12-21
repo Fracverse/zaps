@@ -1,399 +1,522 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  RefreshControl,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
-  Image,
 } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { Feather, Ionicons } from "@expo/vector-icons";
 import { COLORS } from "../constants/colors";
-import { CircleServiceError, fetchCircleActivity } from "../services/circleService";
-import type { CircleActivity } from "../types/circleActivity";
+import {
+  ActivityFeedFilter,
+  ActivityFeedItem,
+  ActivitySelectionMode,
+  CircleAnnouncement,
+  CirclePolicy,
+  CircleRole,
+  DEFAULT_CIRCLE_POLICY,
+} from "../types/circle";
+import { formatDate } from "../utils/formatting";
+import { CircleActivityFeedFilters } from "./CircleActivityFeedFilters";
+import { CircleAnnouncementCard } from "./CircleAnnouncementCard";
 
 interface CircleActivityFeedProps {
-  circleId: string;
-  onActivityPress?: (activity: CircleActivity) => void;
+  items: ActivityFeedItem[];
+  selectedFilters: ActivityFeedFilter[];
+  selectionMode?: ActivitySelectionMode;
+  loading?: boolean;
+  refreshing?: boolean;
+  loadingMore?: boolean;
+  hasMore?: boolean;
+  error?: string | null;
+  viewerRole: CircleRole;
+  viewerUserId: string;
+  policy?: CirclePolicy;
+  headerContent?: React.ReactNode;
+  onToggleFilter: (filter: ActivityFeedFilter) => void;
+  onRemoveFilter: (filter: ActivityFeedFilter) => void;
+  onClearFilters: () => void;
   onRefresh?: () => void;
+  onLoadMore?: () => void;
+  onRetry?: () => void;
+  onPressTransaction?: (item: ActivityFeedItem) => void;
+  onEditAnnouncement?: (announcement: CircleAnnouncement) => void;
+  onDeleteAnnouncement?: (announcement: CircleAnnouncement) => void;
 }
 
-function getActivityIcon(
-  activityType: CircleActivity["activity_type"]
-): keyof typeof Ionicons.glyphMap {
-  switch (activityType) {
-    case "MEMBER_JOINED":
-      return "person-add-outline";
-    case "CONTRIBUTION_MADE":
-      return "wallet-outline";
-    case "GOAL_ACHIEVED":
-      return "checkmark-circle-outline";
-    case "INFO_UPDATED":
-      return "create-outline";
-    case "PAYOUT_COMPLETED":
-      return "send-outline";
-    case "MEMBER_POSTED":
-      return "chatbox-outline";
+function getActivityVisual(type: ActivityFeedFilter): {
+  icon: React.ComponentProps<typeof Ionicons>["name"];
+  color: string;
+  backgroundColor: string;
+  label: string;
+} {
+  switch (type) {
+    case "contributions":
+      return {
+        icon: "arrow-down-circle",
+        color: "#15803D",
+        backgroundColor: "#DCFCE7",
+        label: "Contribution",
+      };
+    case "payouts":
+      return {
+        icon: "arrow-up-circle",
+        color: COLORS.primary,
+        backgroundColor: "#E6F4F1",
+        label: "Payout",
+      };
+    case "membership_changes":
+      return {
+        icon: "people",
+        color: "#7C3AED",
+        backgroundColor: "#EDE9FE",
+        label: "Membership",
+      };
+    case "comments":
+      return {
+        icon: "chatbubble-ellipses",
+        color: "#2563EB",
+        backgroundColor: "#DBEAFE",
+        label: "Comment",
+      };
+    case "goals":
+      return {
+        icon: "flag",
+        color: "#0F766E",
+        backgroundColor: "#CCFBF1",
+        label: "Goal",
+      };
+    case "announcements":
     default:
-      return "information-circle-outline";
+      return {
+        icon: "megaphone",
+        color: "#D97706",
+        backgroundColor: "#FEF3C7",
+        label: "Announcement",
+      };
   }
 }
 
-function getActivityDescription(activity: CircleActivity): string {
-  switch (activity.activity_type) {
-    case "MEMBER_JOINED":
-      return `${activity.actor_display_name} joined the circle`;
-    case "CONTRIBUTION_MADE":
-      return `${activity.actor_display_name} made a contribution`;
-    case "GOAL_ACHIEVED":
-      return "Circle goal has been achieved!";
-    case "INFO_UPDATED":
-      return `${activity.actor_display_name} updated circle information`;
-    case "PAYOUT_COMPLETED":
-      return "Circle payout completed";
-    case "MEMBER_POSTED":
-      return `${activity.actor_display_name} posted an update`;
-    default:
-      return activity.description;
-  }
-}
-
-function ActivityItem({
-  activity,
+function StandardActivityRow({
+  item,
   onPress,
 }: {
-  activity: CircleActivity;
+  item: ActivityFeedItem;
   onPress?: () => void;
 }) {
-  const icon = getActivityIcon(activity.activity_type);
-  const timestamp = new Date(activity.created_at);
-  const timeAgo = getTimeAgo(timestamp);
-
-  return (
-    <TouchableOpacity
-      accessibilityRole="button"
-      accessibilityLabel={`Activity: ${getActivityDescription(activity)}`}
-      accessibilityHint={`${activity.comment_count} comments, ${activity.reaction_count} reactions`}
-      onPress={onPress}
-      activeOpacity={0.6}
-      style={styles.activityItem}
-    >
-      <View style={styles.activityContent}>
-        <View style={styles.iconContainer}>
-          <Ionicons
-            name={icon}
-            size={20}
-            color={COLORS.primary}
-            accessibilityHidden={true}
-          />
-        </View>
-        <View style={styles.activityBody}>
-          <Text style={styles.activityText}>
-            {getActivityDescription(activity)}
-          </Text>
-          <Text style={styles.timestamp}>{timeAgo}</Text>
-        </View>
-      </View>
-
-      <View style={styles.activityMeta}>
-        <View style={styles.metaItem}>
-          <Ionicons
-            name="chatbox-outline"
-            size={14}
-            color="#999"
-            accessibilityHidden={true}
-          />
-          <Text style={styles.metaText}>{activity.comment_count}</Text>
-        </View>
-        <View style={styles.metaItem}>
-          <Ionicons
-            name="heart-outline"
-            size={14}
-            color="#999"
-            accessibilityHidden={true}
-          />
-          <Text style={styles.metaText}>{activity.reaction_count}</Text>
-        </View>
-      </View>
-    </TouchableOpacity>
+  const visual = getActivityVisual(item.type);
+  const isTxLinkable = Boolean(
+    item.transactionId &&
+      (item.type === "contributions" || item.type === "payouts") &&
+      onPress
   );
+
+  const formattedTime = formatDate(item.timestamp, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  const content = (
+    <View style={styles.activityCard}>
+      <View
+        style={[
+          styles.iconCircle,
+          { backgroundColor: visual.backgroundColor },
+        ]}
+      >
+        <Ionicons name={visual.icon} size={20} color={visual.color} />
+      </View>
+
+      <View style={styles.activityBody}>
+        <View style={styles.activityTopRow}>
+          <Text style={styles.activityTitle} numberOfLines={1}>
+            {item.title}
+          </Text>
+          {item.amount && item.asset ? (
+            <Text style={[styles.activityAmount, { color: visual.color }]}>
+              {item.type === "payouts" ? "−" : "+"}
+              {item.amount} {item.asset}
+            </Text>
+          ) : null}
+        </View>
+        <Text style={styles.activitySummary} numberOfLines={2}>
+          {item.summary}
+        </Text>
+        <View style={styles.activityMetaRow}>
+          <Text style={styles.activityMeta}>
+            {item.actorName} · {formattedTime}
+          </Text>
+          <View style={styles.typeChip}>
+            <Text style={styles.typeChipText}>{visual.label}</Text>
+          </View>
+        </View>
+      </View>
+
+      {isTxLinkable ? (
+        <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+      ) : null}
+    </View>
+  );
+
+  if (isTxLinkable) {
+    return (
+      <TouchableOpacity
+        onPress={onPress}
+        activeOpacity={0.75}
+        accessibilityRole="button"
+        accessibilityLabel={`Open details for ${item.title}`}
+        testID={`activity-tx-row-${item.id}`}
+      >
+        {content}
+      </TouchableOpacity>
+    );
+  }
+
+  return content;
 }
 
 export function CircleActivityFeed({
-  circleId,
-  onActivityPress,
+  items,
+  selectedFilters,
+  selectionMode = "multi",
+  loading = false,
+  refreshing = false,
+  loadingMore = false,
+  hasMore = false,
+  error = null,
+  viewerRole,
+  viewerUserId,
+  policy = DEFAULT_CIRCLE_POLICY,
+  headerContent,
+  onToggleFilter,
+  onRemoveFilter,
+  onClearFilters,
   onRefresh,
+  onLoadMore,
+  onRetry,
+  onPressTransaction,
+  onEditAnnouncement,
+  onDeleteAnnouncement,
 }: CircleActivityFeedProps) {
-  const requestId = useRef(0);
-  const [activities, setActivities] = useState<CircleActivity[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const hasActiveFilters = selectedFilters.length > 0;
 
-  const loadActivities = useCallback(
-    async (append: boolean = false) => {
-      const currentRequestId = ++requestId.current;
-      const isInitialLoad = !append;
+  const renderItem = useCallback(
+    ({ item }: { item: ActivityFeedItem }) => {
+      if (item.type === "announcements") {
+        const announcement: CircleAnnouncement = item.announcement ?? {
+          id: item.id,
+          circleId: item.circleId,
+          title: item.title,
+          body: item.summary,
+          author: {
+            id:
+              typeof item.metadata?.authorId === "string"
+                ? item.metadata.authorId
+                : "",
+            displayName: item.actorName,
+            role: item.actorRole ?? "admin",
+          },
+          publishedAt: item.timestamp,
+          isPinned: Boolean(item.metadata?.isPinned),
+        };
 
-      if (isInitialLoad) {
-        setLoading(true);
-        setError("");
-        setCursor(null);
-        setActivities([]);
+        return (
+          <View style={styles.rowWrap}>
+            <CircleAnnouncementCard
+              announcement={announcement}
+              viewerRole={viewerRole}
+              viewerUserId={viewerUserId}
+              policy={policy}
+              onEdit={item.announcement ? onEditAnnouncement : undefined}
+              onDelete={item.announcement ? onDeleteAnnouncement : undefined}
+            />
+          </View>
+        );
       }
 
-      try {
-        const page = await fetchCircleActivity(
-          circleId,
-          append ? cursor : null,
-          20
-        );
-        if (currentRequestId !== requestId.current) return;
-
-        if (append) {
-          setActivities((prev) => [...prev, ...page.activities]);
-        } else {
-          setActivities(page.activities);
-        }
-        setCursor(page.cursor);
-        setHasMore(page.has_more);
-      } catch (loadError) {
-        if (currentRequestId !== requestId.current) return;
-        setError(
-          loadError instanceof CircleServiceError
-            ? loadError.message
-            : loadError instanceof Error
-              ? loadError.message
-              : "Unable to load activities"
-        );
-      } finally {
-        if (currentRequestId === requestId.current) {
-          setLoading(false);
-          setRefreshing(false);
-          setLoadingMore(false);
-        }
-      }
+      return (
+        <View style={styles.rowWrap}>
+          <StandardActivityRow
+            item={item}
+            onPress={
+              onPressTransaction ? () => onPressTransaction(item) : undefined
+            }
+          />
+        </View>
+      );
     },
-    [circleId, cursor]
+    [
+      onDeleteAnnouncement,
+      onEditAnnouncement,
+      onPressTransaction,
+      policy,
+      viewerRole,
+      viewerUserId,
+    ]
   );
 
-  useEffect(() => {
-    void loadActivities();
-    return () => {
-      requestId.current += 1;
-    };
-  }, [circleId]);
+  const ListHeader = (
+    <View style={styles.headerBlock}>
+      {headerContent}
+      <View style={styles.feedHeadingRow}>
+        <Text style={styles.feedHeading}>Activity Feed</Text>
+      </View>
+      <CircleActivityFeedFilters
+        selectedFilters={selectedFilters}
+        selectionMode={selectionMode}
+        onToggleFilter={onToggleFilter}
+        onRemoveFilter={onRemoveFilter}
+        onClearAll={onClearFilters}
+      />
+    </View>
+  );
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    await loadActivities(false);
-    onRefresh?.();
-  };
-
-  const handleLoadMore = async () => {
-    if (hasMore && !loadingMore && !loading) {
-      setLoadingMore(true);
-      await loadActivities(true);
+  const ListFooter = () => {
+    if (loadingMore) {
+      return (
+        <View style={styles.footerLoader}>
+          <ActivityIndicator size="small" color={COLORS.primary} />
+        </View>
+      );
     }
+    if (hasMore && onLoadMore && items.length > 0) {
+      return (
+        <TouchableOpacity
+          style={styles.loadMoreBtn}
+          onPress={onLoadMore}
+          accessibilityRole="button"
+          testID="load-more-activity-button"
+        >
+          <Text style={styles.loadMoreText}>Load more activity</Text>
+        </TouchableOpacity>
+      );
+    }
+    return null;
   };
 
-  if (loading) {
-    return (
-      <View
-        style={styles.centered}
-        accessibilityRole="status"
-        accessibilityLabel="Loading activities"
-      >
-        <ActivityIndicator size="large" color={COLORS.primary} />
-        <Text style={styles.loadingText}>Loading activities...</Text>
-      </View>
-    );
-  }
+  const ListEmpty = () => {
+    if (loading) {
+      return (
+        <View style={styles.stateBox} testID="activity-loading-state">
+          <ActivityIndicator size="large" color={COLORS.primary} />
+          <Text style={styles.stateSubtitle}>Loading circle activity…</Text>
+        </View>
+      );
+    }
 
-  if (error && activities.length === 0) {
-    return (
-      <View
-        style={styles.centered}
-        accessibilityRole="alert"
-        accessibilityLabel="Error loading activities"
-      >
-        <Ionicons
-          name="alert-circle-outline"
-          size={44}
-          color={COLORS.primary}
-          accessibilityHidden={true}
-        />
-        <Text style={styles.errorText}>{error}</Text>
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel="Retry loading activities"
-          onPress={() => void loadActivities()}
-          style={styles.retryButton}
-        >
-          <Text style={styles.retryButtonText}>Try again</Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
+    if (error) {
+      return (
+        <View style={styles.stateBox} testID="activity-error-state">
+          <Ionicons name="cloud-offline-outline" size={40} color="#9CA3AF" />
+          <Text style={styles.stateTitle}>Unable to load activity</Text>
+          <Text style={styles.stateSubtitle}>{error}</Text>
+          {onRetry ? (
+            <TouchableOpacity
+              style={styles.stateActionBtn}
+              onPress={onRetry}
+              accessibilityRole="button"
+            >
+              <Text style={styles.stateActionText}>Retry</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      );
+    }
 
-  if (activities.length === 0) {
     return (
-      <View
-        style={styles.centered}
-        accessibilityRole="status"
-        accessibilityLabel="No activities"
-      >
-        <Ionicons
-          name="inbox-outline"
-          size={44}
-          color="#CCC"
-          accessibilityHidden={true}
-        />
-        <Text style={styles.emptyText}>No activities yet</Text>
+      <View style={styles.stateBox} testID="activity-empty-state">
+        <Feather name="inbox" size={44} color="#D1D5DB" />
+        <Text style={styles.stateTitle}>
+          {hasActiveFilters
+            ? "No matching activity found"
+            : "No activity yet"}
+        </Text>
+        <Text style={styles.stateSubtitle}>
+          {hasActiveFilters
+            ? "No circle activity matches the selected filters. Try removing a filter or clearing all filters."
+            : "Contributions, announcements, goals, and payouts will appear here."}
+        </Text>
+        {hasActiveFilters ? (
+          <TouchableOpacity
+            style={styles.stateActionBtn}
+            onPress={onClearFilters}
+            accessibilityRole="button"
+            testID="empty-state-clear-filters-button"
+          >
+            <Text style={styles.stateActionText}>Clear filters</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     );
-  }
+  };
 
   return (
     <FlatList
-      data={activities}
+      data={items}
       keyExtractor={(item) => item.id}
-      renderItem={({ item }) => (
-        <ActivityItem
-          activity={item}
-          onPress={() => onActivityPress?.(item)}
-        />
-      )}
-      onRefresh={handleRefresh}
-      refreshing={refreshing}
-      onEndReached={handleLoadMore}
+      renderItem={renderItem}
+      ListHeaderComponent={ListHeader}
+      ListEmptyComponent={ListEmpty}
+      ListFooterComponent={ListFooter}
+      contentContainerStyle={styles.listContent}
+      showsVerticalScrollIndicator={false}
+      onEndReached={hasMore && !loading && !loadingMore ? onLoadMore : undefined}
       onEndReachedThreshold={0.3}
-      ListFooterComponent={
-        loadingMore ? (
-          <View
-            style={styles.footerLoader}
-            accessibilityRole="status"
-            accessibilityLabel="Loading more activities"
-          >
-            <ActivityIndicator size="small" color={COLORS.primary} />
-          </View>
-        ) : null
+      refreshControl={
+        onRefresh ? (
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={COLORS.primary}
+            colors={[COLORS.primary]}
+          />
+        ) : undefined
       }
-      scrollIndicatorInsets={{ right: 1 }}
     />
   );
 }
 
-function getTimeAgo(date: Date): string {
-  const seconds = Math.floor((new Date().getTime() - date.getTime()) / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-
-  if (seconds < 60) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  if (hours < 24) return `${hours}h ago`;
-  return `${days}d ago`;
-}
-
 const styles = StyleSheet.create({
-  centered: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 20,
-    minHeight: 200,
+  listContent: {
+    paddingBottom: 32,
   },
-  loadingText: {
-    marginTop: 12,
-    color: "#666",
-    fontFamily: "Outfit_400Regular",
-    fontSize: 14,
+  headerBlock: {
+    paddingBottom: 8,
   },
-  errorText: {
-    marginTop: 12,
-    color: "#666",
-    fontFamily: "Outfit_400Regular",
-    fontSize: 14,
-    textAlign: "center",
-  },
-  retryButton: {
-    marginTop: 16,
+  feedHeadingRow: {
     paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: 8,
-    backgroundColor: COLORS.primary,
+    paddingTop: 16,
+    paddingBottom: 4,
   },
-  retryButtonText: {
-    color: COLORS.white,
-    fontFamily: "Outfit_600SemiBold",
-    fontSize: 14,
+  feedHeading: {
+    fontSize: 17,
+    fontFamily: "Outfit_700Bold",
+    color: COLORS.black,
   },
-  emptyText: {
-    marginTop: 12,
-    color: "#999",
-    fontFamily: "Outfit_400Regular",
-    fontSize: 14,
+  rowWrap: {
+    paddingHorizontal: 20,
+    paddingVertical: 6,
   },
-  activityItem: {
+  activityCard: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: "#F0F0F0",
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: "#FAFAFA",
+    borderWidth: 1,
+    borderColor: "#EFEFEF",
   },
-  activityContent: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "flex-start",
-    marginRight: 12,
-  },
-  iconContainer: {
+  iconCircle: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: "#E6F5E9",
     justifyContent: "center",
     alignItems: "center",
-    marginRight: 12,
   },
   activityBody: {
     flex: 1,
-  },
-  activityText: {
-    color: "#333",
-    fontFamily: "Outfit_500Medium",
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  timestamp: {
-    marginTop: 4,
-    color: "#999",
-    fontFamily: "Outfit_400Regular",
-    fontSize: 12,
-  },
-  activityMeta: {
-    flexDirection: "row",
-    gap: 12,
-  },
-  metaItem: {
-    flexDirection: "row",
-    alignItems: "center",
     gap: 4,
   },
-  metaText: {
-    color: "#999",
+  activityTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  activityTitle: {
+    flex: 1,
+    fontSize: 14,
+    fontFamily: "Outfit_600SemiBold",
+    color: COLORS.black,
+  },
+  activityAmount: {
+    fontSize: 13,
+    fontFamily: "Outfit_700Bold",
+  },
+  activitySummary: {
+    fontSize: 13,
     fontFamily: "Outfit_400Regular",
-    fontSize: 12,
+    color: "#4B5563",
+    lineHeight: 18,
+  },
+  activityMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginTop: 2,
+  },
+  activityMeta: {
+    flex: 1,
+    fontSize: 11,
+    fontFamily: "Outfit_400Regular",
+    color: "#6B7280",
+  },
+  typeChip: {
+    backgroundColor: "#F3F4F6",
+    borderRadius: 100,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  typeChipText: {
+    fontSize: 10,
+    fontFamily: "Outfit_600SemiBold",
+    color: "#4B5563",
   },
   footerLoader: {
-    paddingVertical: 12,
+    paddingVertical: 18,
     alignItems: "center",
+  },
+  loadMoreBtn: {
+    marginHorizontal: 20,
+    marginTop: 8,
+    paddingVertical: 12,
+    borderRadius: 100,
+    borderWidth: 1.5,
+    borderColor: COLORS.primary,
+    alignItems: "center",
+  },
+  loadMoreText: {
+    fontSize: 14,
+    fontFamily: "Outfit_600SemiBold",
+    color: COLORS.primary,
+  },
+  stateBox: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 32,
+    paddingVertical: 48,
+    gap: 10,
+  },
+  stateTitle: {
+    fontSize: 17,
+    fontFamily: "Outfit_600SemiBold",
+    color: COLORS.darkGray,
+    textAlign: "center",
+  },
+  stateSubtitle: {
+    fontSize: 13,
+    fontFamily: "Outfit_400Regular",
+    color: "#6B7280",
+    textAlign: "center",
+    lineHeight: 19,
+  },
+  stateActionBtn: {
+    marginTop: 6,
+    backgroundColor: COLORS.primary,
+    borderRadius: 100,
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+  },
+  stateActionText: {
+    fontSize: 14,
+    fontFamily: "Outfit_600SemiBold",
+    color: COLORS.secondary,
   },
 });

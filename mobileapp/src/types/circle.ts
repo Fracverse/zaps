@@ -1,239 +1,241 @@
-export type CircleVisibility = "PUBLIC" | "PRIVATE";
+/**
+ * Shared types for Zaps Circles:
+ * - Transaction Details (Contributions & Payouts)
+ * - Activity Feed Filtering & Pagination
+ * - Circle Announcements (Issue #1189)
+ */
 
-export interface CirclePreview {
+export type StellarNetwork = "public" | "testnet" | "futurenet";
+
+export type CircleTransactionType = "contribution" | "payout";
+
+/** Off-chain backend processing lifecycle state (distinct from on-chain state). */
+export type BackendProcessingStatus =
+  | "queued"
+  | "processing"
+  | "recorded"
+  | "failed";
+
+/** Stellar ledger confirmation lifecycle state (distinct from backend state). */
+export type OnChainStatus =
+  | "unsubmitted"
+  | "pending"
+  | "confirmed"
+  | "failed";
+
+export interface TransactionParty {
+  id?: string;
+  displayName?: string;
+  username?: string;
+  stellarAddress?: string;
+  /** When true, the backend has already masked/redacted this party. */
+  isRedacted?: boolean;
+}
+
+export interface TransactionViewerPermissions {
+  canViewSender: boolean;
+  canViewRecipient: boolean;
+  canViewAddresses: boolean;
+}
+
+export interface CircleReference {
   id: string;
   name: string;
-  description: string;
-  objective: string;
-  goal_amount: string;
-  currency: string;
-  progress_amount: string;
-  contribution_amount: string;
-  contribution_frequency: "DAILY" | "WEEKLY" | "MONTHLY";
-  contribution_rules: string;
-  membership_restrictions: string;
-  visibility: CircleVisibility;
-  member_count: number;
-  member_limit: number | null;
-  is_member: boolean;
-  can_join: boolean;
-  join_unavailable_reason: string | null;
-  owner_username: string;
-  created_at: string;
-  role?: "ADMIN" | "MODERATOR" | "MEMBER";
-  category?: string;
-  profile_image_url?: string | null;
-  requires_approval?: boolean;
-  membership_request_status?: MembershipRequestStatus | null;
-  available_balance?: string;
-  max_payout?: string | null;
-  can_request_payout?: boolean;
+  slug?: string;
 }
 
-export interface CircleContributionRules {
-  circle_id: string;
-  min_contribution: string | null;
-  max_contribution: string | null;
-  fixed_contribution: string | null;
-  currency: string;
-  frequency: "DAILY" | "WEEKLY" | "MONTHLY";
-  deadline: string | null;
-  late_policy: string;
-  withdrawal_permissions: string;
-  restricted_actions: string[];
-  can_edit: boolean;
-  updated_at: string;
-}
-
-export interface CircleSettingsUpdate {
-  name: string;
-  description: string;
-  profile_image_url?: string | null;
-  category: string;
-  visibility: CircleVisibility;
-  member_limit: number | null;
-  membership_restrictions: string;
-  contribution_amount: string;
-  contribution_frequency: "DAILY" | "WEEKLY" | "MONTHLY";
-  contribution_rules: string;
-}
-
-export interface CircleMemberSummary {
+export interface CircleTransaction {
   id: string;
-  username: string;
-  role: "ADMIN" | "MODERATOR" | "MEMBER";
+  type: CircleTransactionType;
+  amount: string;
+  asset: string;
+  fiatValue?: string;
+  fiatCurrency?: string;
+  circle: CircleReference;
+  sender?: TransactionParty | null;
+  recipient?: TransactionParty | null;
+  permissions: TransactionViewerPermissions;
+  backendStatus: BackendProcessingStatus;
+  onChainStatus: OnChainStatus;
+  txHash?: string | null;
+  network: StellarNetwork;
+  timestamp: string;
+  memo?: string | null;
+  fee?: string | null;
+  feeAsset?: string | null;
+  /** Human-readable error message when backendStatus or onChainStatus is failed. */
+  failureReason?: string | null;
+  /** Optional machine-readable error code for troubleshooting/support. */
+  failureCode?: string | null;
+  /** Whether the viewer can trigger a retry for this transaction. */
+  canRetry?: boolean;
+  retryCount?: number;
 }
 
-export interface CircleInvitationSummary {
-  id: string;
-  invitee: string;
-  status: "PENDING" | "ACCEPTED" | "CANCELLED";
+// ── Activity Feed Types ───────────────────────────────────────────────────────
+
+export type ActivityFeedFilter =
+  | "contributions"
+  | "membership_changes"
+  | "comments"
+  | "announcements"
+  | "goals"
+  | "payouts";
+
+export type ActivitySelectionMode = "multi" | "single";
+
+export interface ActivityFeedFilterOption {
+  value: ActivityFeedFilter;
+  label: string;
+  shortLabel: string;
 }
 
-export interface CircleJoinRequest {
+export interface ActivityFeedQueryParams {
+  types: ActivityFeedFilter[];
+  cursor?: string | null;
+  page?: number;
+  limit?: number;
+}
+
+export interface ActivityFeedItem {
   id: string;
-  username: string;
-  requested_at: string;
-  status?: MembershipRequestStatus;
-  reason?: string | null;
-  reviewed_at?: string | null;
-  reviewed_by?: string | null;
+  circleId: string;
+  type: ActivityFeedFilter;
+  title: string;
+  summary: string;
+  actorName: string;
+  actorRole?: CircleRole;
+  timestamp: string;
+  /** Linked transaction id for contribution / payout activity items. */
+  transactionId?: string;
+  amount?: string;
+  asset?: string;
+  /** Embedded announcement payload when type === "announcements". */
+  announcement?: CircleAnnouncement;
+  metadata?: Record<string, string | number | boolean | null>;
+}
+
+export interface ActivityFeedPage {
+  items: ActivityFeedItem[];
+  nextCursor: string | null;
+  page: number;
+  hasMore: boolean;
+  total: number;
+}
+
+// ── Circle Roles, Policy & Announcements (Issue #1189) ────────────────────────
+
+export type CircleRole = "admin" | "moderator" | "member";
+
+export interface CirclePolicy {
+  moderatorsCanPublishAnnouncements: boolean;
+  moderatorsCanEditOwnAnnouncements: boolean;
+  moderatorsCanEditAnyAnnouncement: boolean;
+  moderatorsCanDeleteOwnAnnouncements: boolean;
+  moderatorsCanDeleteAnyAnnouncement: boolean;
+}
+
+export interface CircleAnnouncementAuthor {
+  id: string;
+  displayName: string;
+  username?: string;
+  role: CircleRole;
 }
 
 export interface CircleAnnouncement {
   id: string;
+  circleId: string;
   title: string;
   body: string;
-  created_at: string;
+  author: CircleAnnouncementAuthor;
+  publishedAt: string;
+  updatedAt?: string | null;
+  isPinned?: boolean;
+  notifyMembers?: boolean;
+  notificationStatus?: "sent" | "skipped" | "pending" | "failed";
 }
 
-export interface CircleAdminOverview {
-  can_manage: boolean;
-  supports_moderator_promotion: boolean;
-  members: CircleMemberSummary[];
-  pending_invitations: CircleInvitationSummary[];
-  membership_requests: CircleJoinRequest[];
-  announcements: CircleAnnouncement[];
-}
-
-// ── #1178: Circle Membership Requests ────────────────────────────────────────
-
-export type MembershipRequestStatus = "PENDING" | "APPROVED" | "REJECTED";
-
-export interface CircleMembershipRequest {
-  id: string;
-  circle_id: string;
-  username: string;
-  requester_address?: string;
-  status: MembershipRequestStatus;
-  message?: string | null;
-  reason?: string | null;
-  requested_at: string;
-  reviewed_at?: string | null;
-  reviewed_by?: string | null;
-}
-
-export interface CircleMembershipRequestPage {
-  requests: CircleMembershipRequest[];
-  page: number;
-  per_page: number;
-  has_more: boolean;
-  total?: number;
-}
-
-// ── #1179 & #1180: Circle Payout Request & Payout History ────────────────────
-
-export type CirclePayoutMethod =
-  | "STELLAR_WALLET"
-  | "BANK_TRANSFER"
-  | "MOBILE_MONEY";
-
-export type CirclePayoutApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
-
-export type CirclePayoutStatus =
-  | "PENDING"
-  | "APPROVED"
-  | "REJECTED"
-  | "COMPLETED"
-  | "FAILED";
-
-export interface CirclePayoutEligibility {
-  circle_id: string;
-  can_request_payout: boolean;
-  unavailable_reason: string | null;
-  available_balance: string;
-  reserved_balance: string;
-  min_payout: string | null;
-  max_payout: string | null;
-  currency: string;
-  asset: string;
-  required_threshold: number;
-  allowed_methods: CirclePayoutMethod[];
-  withdrawal_permissions: string;
-}
-
-export interface CirclePayoutRequestPayload {
-  amount: string;
-  destination_wallet: string;
-  purpose: string;
-  description: string;
-  payout_method: CirclePayoutMethod;
-  asset?: string;
-}
-
-export interface CirclePayoutRecord {
-  id: string;
-  request_id: string | number;
-  circle_id: string;
-  recipient: string;
-  recipient_username?: string | null;
-  requester?: string | null;
-  amount: string;
-  currency: string;
-  payout_method?: CirclePayoutMethod;
-  purpose?: string | null;
-  description?: string | null;
-  transaction_reference: string | null;
-  approval_status: CirclePayoutApprovalStatus;
-  payout_status: CirclePayoutStatus;
-  current_approvals: number;
-  required_threshold: number;
-  approvers: string[];
-  created_at: string;
-  updated_at?: string | null;
-  executed_at?: string | null;
-}
-
-export interface CirclePayoutHistoryPage {
-  payouts: CirclePayoutRecord[];
-  page: number;
-  per_page: number;
-  has_more: boolean;
-  total?: number;
-}
-
-// ── #1181: Circle Notification Center ────────────────────────────────────────
-
-export type CircleNotificationType =
-  | "invitation"
-  | "new_member"
-  | "membership_change"
-  | "contribution"
-  | "contribution_reminder"
-  | "comment"
-  | "reaction"
-  | "goal_completed"
-  | "payout_request"
-  | "payout_approval"
-  | "rule_change"
-  | "announcement";
-
-export type CircleNotificationCategory =
-  | "invitation"
-  | "new_member"
-  | "contribution"
-  | "contribution_reminder"
-  | "comment_reaction"
-  | "goal_completed"
-  | "payout_request"
-  | "payout_approval"
-  | "rule_change";
-
-export interface CircleNotification {
-  id: string;
-  circle_id: string | null;
-  notification_type: CircleNotificationType;
+export interface CreateAnnouncementInput {
   title: string;
   body: string;
-  metadata: Record<string, unknown>;
-  is_read: boolean;
-  created_at: string;
+  isPinned?: boolean;
+  notifyMembers?: boolean;
 }
 
-export interface CircleNotificationPage {
-  notifications: CircleNotification[];
-  page: number;
-  per_page: number;
-  has_more: boolean;
-  unread_count?: number;
+export interface UpdateAnnouncementInput {
+  title: string;
+  body: string;
+  isPinned?: boolean;
 }
+
+export interface CircleNotificationPreferences {
+  circleAnnouncementsEnabled: boolean;
+}
+
+export interface AnnouncementNotificationPayload {
+  circleId: string;
+  circleName?: string;
+  announcementId: string;
+  title: string;
+  body: string;
+  authorName: string;
+}
+
+export interface CircleActorContext {
+  userId: string;
+  role: CircleRole;
+  displayName: string;
+  username?: string;
+}
+
+export interface CircleSummary {
+  id: string;
+  name: string;
+  slug?: string;
+  description?: string;
+  memberCount: number;
+  policy: CirclePolicy;
+  currentUser: CircleActorContext;
+  notificationPreferences: CircleNotificationPreferences;
+}
+
+export const DEFAULT_CIRCLE_POLICY: CirclePolicy = {
+  moderatorsCanPublishAnnouncements: true,
+  moderatorsCanEditOwnAnnouncements: true,
+  moderatorsCanEditAnyAnnouncement: false,
+  moderatorsCanDeleteOwnAnnouncements: true,
+  moderatorsCanDeleteAnyAnnouncement: false,
+};
+
+export const ACTIVITY_FEED_FILTER_OPTIONS: ActivityFeedFilterOption[] = [
+  {
+    value: "contributions",
+    label: "Contributions",
+    shortLabel: "Contributions",
+  },
+  {
+    value: "membership_changes",
+    label: "Membership changes",
+    shortLabel: "Membership",
+  },
+  {
+    value: "comments",
+    label: "Comments",
+    shortLabel: "Comments",
+  },
+  {
+    value: "announcements",
+    label: "Announcements",
+    shortLabel: "Announcements",
+  },
+  {
+    value: "goals",
+    label: "Goals",
+    shortLabel: "Goals",
+  },
+  {
+    value: "payouts",
+    label: "Payouts",
+    shortLabel: "Payouts",
+  },
+];
