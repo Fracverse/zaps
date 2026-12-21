@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   View,
   Text,
@@ -13,19 +13,128 @@ import { Ionicons } from "@expo/vector-icons";
 import { useRouter, Stack } from "expo-router";
 import { COLORS } from "../src/constants/colors";
 import { Button } from "../src/components/Button";
+import { fetchWithRetry } from "../src/utils/retry";
+import { getLocalKeypair } from "../src/services/stellarWallet";
+
+const API_BASE = process.env.EXPO_PUBLIC_API_URL || "http://localhost:8080";
 
 const NETWORKS = [
-  { id: "solana", name: "Solana", icon: "logo-usd" }, // Using standard icons
-  { id: "ethereum", name: "Ethereum", icon: "logo-octocat" },
-  { id: "bsc", name: "BNB Chain", icon: "logo-ionic" },
-  { id: "polygon", name: "Polygon", icon: "logo-medium" },
+  { id: "SOL", name: "Solana" },
+  { id: "ETH", name: "Ethereum" },
+  { id: "BSC", name: "BNB Chain" },
+  { id: "POL", name: "Polygon" },
 ];
 
 const TOKENS = [
-  { id: "usdc", name: "USDC", symbol: "USDC" },
-  { id: "usdt", name: "USDT", symbol: "USDT" },
-  { id: "sol", name: "SOL", symbol: "SOL" },
-  { id: "eth", name: "ETH", symbol: "ETH" },
+  { id: "usdc", name: "USDC", symbol: "USDC", decimals: 6 },
+  { id: "usdt", name: "USDT", symbol: "USDT", decimals: 6 },
+  { id: "sol", name: "SOL", symbol: "SOL", decimals: 9 },
+  { id: "eth", name: "ETH", symbol: "ETH", decimals: 18 },
+];
+
+interface BridgeQuote {
+  fee: string;
+  receive_amount: string;
+  bridge_tx_data: string;
+  route?: string;
+  bridgeId?: string;
+}
+
+interface DropdownOption {
+  id: string;
+  name: string;
+}
+
+interface DropdownSelectorProps {
+  label: string;
+  value: DropdownOption;
+  options: DropdownOption[];
+  onChange: (option: DropdownOption) => void;
+}
+
+function DropdownSelector({
+  label,
+  value,
+  options,
+  onChange,
+}: DropdownSelectorProps) {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <View style={styles.selectorContainer}>
+      <Text style={styles.sectionLabel}>{label}</Text>
+      <TouchableOpacity
+        style={styles.selectorButton}
+        onPress={() => setExpanded((current) => !current)}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}: ${value.name}`}
+        accessibilityState={{ expanded }}
+      >
+        <Text style={styles.selectorValue}>{value.name}</Text>
+        <Ionicons
+          name={expanded ? "chevron-up" : "chevron-down"}
+          size={18}
+          color={COLORS.primary}
+        />
+      </TouchableOpacity>
+      {expanded ? (
+        <View style={styles.selectorOptions}>
+          {options.map((option) => (
+            <TouchableOpacity
+              key={option.id}
+              style={[
+                styles.selectorOption,
+                option.id === value.id && styles.selectorOptionActive,
+              ]}
+              onPress={() => {
+                onChange(option);
+                setExpanded(false);
+              }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: option.id === value.id }}
+            >
+              <Text
+                style={[
+                  styles.selectorOptionText,
+                  option.id === value.id && styles.selectorOptionTextActive,
+                ]}
+              >
+                {option.name}
+              </Text>
+              {option.id === value.id ? (
+                <Ionicons name="checkmark" size={18} color={COLORS.primary} />
+              ) : null}
+            </TouchableOpacity>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function toBaseUnits(amount: string, decimals: number): string | null {
+  const match = /^(\d+)(?:\.(\d*))?$/.exec(amount.trim());
+  if (!match || (match[2]?.length ?? 0) > decimals) return null;
+
+  const units = `${match[1]}${(match[2] ?? "").padEnd(decimals, "0")}`;
+  const normalized = units.replace(/^0+(?=\d)/, "");
+  return /^0+$/.test(normalized) ? null : normalized;
+}
+
+interface BridgeStatus {
+  step: number;
+  message: string;
+  confirmations: number;
+  requiredConfirmations: number;
+  completed: boolean;
+  txHash?: string;
+}
+
+const BRIDGE_STEPS = [
+  { key: "init", label: "Init" },
+  { key: "lock", label: "Lock" },
+  { key: "relay", label: "Relay" },
+  { key: "receive", label: "Receive" },
 ];
 
 export default function FundScreen() {
@@ -33,65 +142,163 @@ export default function FundScreen() {
   const [selectedNetwork, setSelectedNetwork] = useState(NETWORKS[0]);
   const [selectedToken, setSelectedToken] = useState(TOKENS[0]);
   const [amount, setAmount] = useState("");
+  const [destinationAddress, setDestinationAddress] = useState("");
   const [loadingQuote, setLoadingQuote] = useState(false);
-  const [quote, setQuote] = useState<any>(null);
+  const [quote, setQuote] = useState<BridgeQuote | null>(null);
+  const [error, setError] = useState("");
 
-  // Progress stepper state
-  const [bridgeStep, setBridgeStep] = useState(0); // 0: input, 1: lock tx, 2: bridge processing, 3: completed
+  const [bridgeStep, setBridgeStep] = useState(0);
   const [stepMessage, setStepMessage] = useState("");
+  const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus | null>(null);
+  const [bridgeId, setBridgeId] = useState<string | null>(null);
+  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const quoteRequestRef = useRef(0);
 
-  const getQuote = () => {
-    if (!amount || parseFloat(amount) <= 0) return;
-    setLoadingQuote(true);
-    // Simulate API fetch delay
-    setTimeout(() => {
-      setLoadingQuote(false);
-      setQuote({
-        fee: (parseFloat(amount) * 0.005).toFixed(4),
-        receiveAmount: (parseFloat(amount) * 0.995).toFixed(2),
-        route: `${selectedNetwork.name} (${selectedToken.symbol}) ➡️ Stellar (USDC)`,
-      });
-    }, 1000);
-  };
+  useEffect(() => {
+    let isMounted = true;
+    getLocalKeypair().then((keypair) => {
+      if (isMounted && keypair) setDestinationAddress(keypair.publicKey());
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
-  const startBridge = () => {
+  const fetchQuote = useCallback(
+    async (requestId: number) => {
+      const amountInBaseUnits = toBaseUnits(amount, selectedToken.decimals);
+      if (!amountInBaseUnits) return;
+      if (!destinationAddress.trim()) {
+        setError("Enter a Stellar destination address to get a quote.");
+        return;
+      }
+
+      setLoadingQuote(true);
+      setError("");
+      try {
+        const res = await fetchWithRetry(`${API_BASE}/api/bridge/quote`, {
+          method: "POST",
+          body: JSON.stringify({
+            source_chain: selectedNetwork.id,
+            source_token: selectedToken.symbol,
+            amount: amountInBaseUnits,
+            destination_chain: "STLR",
+            destination_token: "USDC",
+            destination_address: destinationAddress.trim(),
+          }),
+        });
+        const data = (await res.json()) as BridgeQuote;
+        if (!data.fee || !data.receive_amount) {
+          throw new Error("The bridge provider returned an incomplete quote.");
+        }
+        if (requestId !== quoteRequestRef.current) return;
+        setQuote(data);
+      } catch (quoteError) {
+        if (requestId !== quoteRequestRef.current) return;
+        setError(
+          quoteError instanceof Error
+            ? quoteError.message
+            : "Failed to fetch bridge quote. Please try again."
+        );
+      } finally {
+        if (requestId === quoteRequestRef.current) setLoadingQuote(false);
+      }
+    },
+    [amount, destinationAddress, selectedNetwork.id, selectedToken]
+  );
+
+  useEffect(() => {
+    const requestId = ++quoteRequestRef.current;
+    setQuote(null);
+    setError("");
+    setLoadingQuote(false);
+    if (toBaseUnits(amount, selectedToken.decimals)) {
+      const debounce = setTimeout(() => {
+        void fetchQuote(requestId);
+      }, 500);
+      return () => clearTimeout(debounce);
+    }
+  }, [
+    selectedNetwork.id,
+    selectedToken,
+    amount,
+    destinationAddress,
+    fetchQuote,
+  ]);
+
+  const pollBridgeStatus = useCallback(async (id: string) => {
+    try {
+      const res = await fetchWithRetry(`${API_BASE}/api/bridge/status/${id}`);
+      const data: BridgeStatus = await res.json();
+      setBridgeStatus(data);
+      setStepMessage(data.message);
+
+      const stepIndex = BRIDGE_STEPS.findIndex(
+        (s) => s.key === ["init", "lock", "relay", "receive"][data.step]
+      );
+      setBridgeStep(Math.min(stepIndex + 1, BRIDGE_STEPS.length));
+
+      if (data.completed) {
+        setBridgeStep(BRIDGE_STEPS.length);
+        if (pollingRef.current) {
+          clearInterval(pollingRef.current);
+          pollingRef.current = null;
+        }
+      }
+    } catch {
+      // keep polling
+    }
+  }, []);
+
+  const startBridge = async () => {
+    if (!quote) return;
+    setStepMessage("1. Initiating transfer...");
     setBridgeStep(1);
-    setStepMessage(`1. Initiating transfer on ${selectedNetwork.name}...`);
+    try {
+      const res = await fetchWithRetry(`${API_BASE}/api/bridge/initiate`, {
+        method: "POST",
+        body: JSON.stringify({
+          sourceNetwork: selectedNetwork.id,
+          sourceToken: selectedToken.symbol,
+          amount,
+          quoteId: quote.bridgeId,
+        }),
+      });
+      const data = await res.json();
+      const id = data.bridgeId || data.id;
+      setBridgeId(id);
+      setStepMessage(`2. Awaiting lock confirmations...`);
 
-    // Step 1 -> Step 2
-    setTimeout(() => {
-      setBridgeStep(2);
-      setStepMessage(
-        `2. Awaiting lock confirmations on ${selectedNetwork.name} (4/12)...`
-      );
-    }, 2000);
-
-    // Step 2 -> Step 3
-    setTimeout(() => {
-      setStepMessage(
-        "3. Relaying tokens through Allbridge validator consensus..."
-      );
-    }, 4500);
-
-    // Step 3 -> Completed
-    setTimeout(() => {
-      setBridgeStep(3);
-      setStepMessage(
-        "4. Funds released on Stellar! USDC deposited to your wallet."
-      );
-    }, 7000);
+      pollingRef.current = setInterval(() => {
+        pollBridgeStatus(id);
+      }, 3000);
+    } catch {
+      setStepMessage("Bridge initiation failed. Please try again.");
+      setBridgeStep(0);
+    }
   };
+
+  useEffect(() => {
+    return () => {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+      }
+    };
+  }, []);
 
   const handleDone = () => {
-    // Navigate home
     router.replace("/(personal)/home");
+  };
+
+  const getStepIndex = () => {
+    if (!bridgeStatus) return Math.min(bridgeStep, BRIDGE_STEPS.length);
+    return Math.min(bridgeStatus.step + 1, BRIDGE_STEPS.length);
   };
 
   return (
     <SafeAreaView style={styles.container}>
       <Stack.Screen options={{ headerShown: false }} />
 
-      {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity
           onPress={() => router.back()}
@@ -107,83 +314,33 @@ export default function FundScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {bridgeStep === 0 ? (
+        {bridgeStep === 0 || (bridgeStep === 0 && !bridgeId) ? (
           <View>
             <Text style={styles.subtitle}>
               Bridge assets from other blockchains directly to your Stellar
               wallet using Allbridge Core.
             </Text>
 
-            {/* Source Network Selection */}
-            <Text style={styles.sectionLabel}>Source Network</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={styles.horizontalScroll}
-            >
-              {NETWORKS.map((network) => (
-                <TouchableOpacity
-                  key={network.id}
-                  style={[
-                    styles.networkCard,
-                    selectedNetwork.id === network.id &&
-                      styles.networkCardActive,
-                  ]}
-                  onPress={() => {
-                    setSelectedNetwork(network);
-                    setQuote(null);
-                  }}
-                >
-                  <Ionicons
-                    name={network.icon as any}
-                    size={22}
-                    color={
-                      selectedNetwork.id === network.id
-                        ? COLORS.secondary
-                        : COLORS.primary
-                    }
-                  />
-                  <Text
-                    style={[
-                      styles.networkName,
-                      selectedNetwork.id === network.id &&
-                        styles.networkNameActive,
-                    ]}
-                  >
-                    {network.name}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+            <DropdownSelector
+              label="Source Network"
+              value={selectedNetwork}
+              options={NETWORKS}
+              onChange={(option) => {
+                const network = NETWORKS.find((item) => item.id === option.id);
+                if (network) setSelectedNetwork(network);
+              }}
+            />
 
-            {/* Token Selection */}
-            <Text style={styles.sectionLabel}>Token to Bridge</Text>
-            <View style={styles.tokenGrid}>
-              {TOKENS.map((token) => (
-                <TouchableOpacity
-                  key={token.id}
-                  style={[
-                    styles.tokenCard,
-                    selectedToken.id === token.id && styles.tokenCardActive,
-                  ]}
-                  onPress={() => {
-                    setSelectedToken(token);
-                    setQuote(null);
-                  }}
-                >
-                  <Text
-                    style={[
-                      styles.tokenText,
-                      selectedToken.id === token.id && styles.tokenTextActive,
-                    ]}
-                  >
-                    {token.name}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+            <DropdownSelector
+              label="Token to Bridge"
+              value={selectedToken}
+              options={TOKENS}
+              onChange={(option) => {
+                const token = TOKENS.find((item) => item.id === option.id);
+                if (token) setSelectedToken(token);
+              }}
+            />
 
-            {/* Input Amount */}
             <Text style={styles.sectionLabel}>Amount</Text>
             <View style={styles.amountInputContainer}>
               <TextInput
@@ -199,26 +356,41 @@ export default function FundScreen() {
               <Text style={styles.currencySuffix}>{selectedToken.symbol}</Text>
             </View>
 
-            {/* Call to action for Quote */}
-            {!quote ? (
-              <Button
-                title={loadingQuote ? "Getting Quote..." : "Get Bridge Quote"}
-                onPress={getQuote}
-                disabled={!amount || parseFloat(amount) <= 0 || loadingQuote}
-                style={[styles.actionBtn, { backgroundColor: COLORS.primary }]}
+            <Text style={styles.sectionLabel}>Stellar Destination</Text>
+            <View style={styles.amountInputContainer}>
+              <TextInput
+                style={styles.amountInput}
+                placeholder="Enter Stellar public key"
+                autoCapitalize="characters"
+                value={destinationAddress}
+                onChangeText={setDestinationAddress}
+                accessibilityLabel="Stellar destination address"
               />
-            ) : (
+            </View>
+
+            {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+            {loadingQuote ? (
+              <View style={styles.loadingQuoteContainer}>
+                <ActivityIndicator color={COLORS.primary} />
+                <Text style={styles.loadingQuoteText}>
+                  Fetching bridge quote...
+                </Text>
+              </View>
+            ) : quote ? (
               <View style={styles.quoteCard}>
                 <Text style={styles.quoteTitle}>Allbridge Core Quote</Text>
                 <View style={styles.quoteDivider} />
 
                 <View style={styles.quoteRow}>
                   <Text style={styles.quoteLabel}>Bridge Route:</Text>
-                  <Text style={styles.quoteVal}>{quote.route}</Text>
+                  <Text style={styles.quoteVal}>
+                    {quote.route ?? `${selectedNetwork.name} to Stellar`}
+                  </Text>
                 </View>
 
                 <View style={styles.quoteRow}>
-                  <Text style={styles.quoteLabel}>Bridge fee (0.5%):</Text>
+                  <Text style={styles.quoteLabel}>Bridge fee:</Text>
                   <Text style={styles.quoteVal}>
                     {quote.fee} {selectedToken.symbol}
                   </Text>
@@ -229,114 +401,167 @@ export default function FundScreen() {
                     Estimated USDC Received:
                   </Text>
                   <Text style={styles.quoteValHighlight}>
-                    ${quote.receiveAmount} USDC
+                    {quote.receive_amount} USDC
                   </Text>
                 </View>
 
                 <Button
                   title="Confirm & Initiate Bridge"
                   onPress={startBridge}
-                  style={[
-                    styles.actionBtn,
-                    { marginTop: 16, backgroundColor: "#2E7D32" },
-                  ]}
+                  style={{
+                    ...styles.actionBtn,
+                    marginTop: 16,
+                    backgroundColor: "#2E7D32",
+                  }}
                 />
               </View>
-            )}
+            ) : null}
           </View>
         ) : (
-          /* Interactive stepper view */
           <View style={styles.stepperContainer}>
-            <View style={styles.successOuter}>
-              {bridgeStep < 3 ? (
+            <View style={styles.statusCircleOuter}>
+              {bridgeStatus?.completed ? (
+                <View style={styles.successCheck}>
+                  <Ionicons name="checkmark" size={60} color="#1A4B4A" />
+                </View>
+              ) : (
                 <ActivityIndicator
                   size="large"
                   color={COLORS.primary}
                   style={styles.spinner}
                 />
-              ) : (
-                <View style={styles.successCheck}>
-                  <Ionicons name="checkmark" size={60} color="#1A4B4A" />
-                </View>
               )}
             </View>
 
             <Text style={styles.stepperTitle}>
-              {bridgeStep < 3
-                ? "Cross-Chain Deposit in Progress"
-                : "Bridging Successful!"}
+              {bridgeStatus?.completed
+                ? "Bridging Successful!"
+                : "Cross-Chain Deposit in Progress"}
             </Text>
             <Text style={styles.stepperDesc}>{stepMessage}</Text>
 
-            {/* Stepper Graphic */}
-            <View style={styles.progressLineContainer}>
-              <View
-                style={[
-                  styles.progressDot,
-                  bridgeStep >= 1 && styles.progressDotActive,
-                ]}
-              />
-              <View
-                style={[
-                  styles.progressLine,
-                  bridgeStep >= 2 && styles.progressLineActive,
-                ]}
-              />
-              <View
-                style={[
-                  styles.progressDot,
-                  bridgeStep >= 2 && styles.progressDotActive,
-                ]}
-              />
-              <View
-                style={[
-                  styles.progressLine,
-                  bridgeStep >= 3 && styles.progressLineActive,
-                ]}
-              />
-              <View
-                style={[
-                  styles.progressDot,
-                  bridgeStep >= 3 && styles.progressDotActive,
-                ]}
-              />
+            <View style={styles.progressContainer}>
+              {BRIDGE_STEPS.map((s, i) => {
+                const currentStep = getStepIndex();
+                const isStepCompleted =
+                  i < currentStep - 1 ||
+                  (i === currentStep - 1 && bridgeStatus?.completed);
+                const isCurrent =
+                  i === currentStep - 1 && !bridgeStatus?.completed;
+                const isLast = i === BRIDGE_STEPS.length - 1;
+
+                return (
+                  <React.Fragment key={s.key}>
+                    <View
+                      style={[
+                        styles.progressDot,
+                        isStepCompleted && styles.progressDotActive,
+                        isCurrent && styles.progressDotCurrent,
+                      ]}
+                    >
+                      {isStepCompleted ? (
+                        <Ionicons
+                          name="checkmark"
+                          size={12}
+                          color={COLORS.secondary}
+                        />
+                      ) : isCurrent ? (
+                        <ActivityIndicator
+                          size="small"
+                          color={COLORS.secondary}
+                          style={{ transform: [{ scale: 0.6 }] }}
+                        />
+                      ) : null}
+                    </View>
+                    {!isLast && (
+                      <View
+                        style={[
+                          styles.progressLine,
+                          i < currentStep - 1 && styles.progressLineActive,
+                        ]}
+                      />
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </View>
 
             <View style={styles.progressLabels}>
-              <Text
-                style={[
-                  styles.progressLabel,
-                  bridgeStep >= 1 && styles.progressLabelActive,
-                ]}
-              >
-                1. Init
-              </Text>
-              <Text
-                style={[
-                  styles.progressLabel,
-                  bridgeStep >= 2 && styles.progressLabelActive,
-                ]}
-              >
-                2. Lock
-              </Text>
-              <Text
-                style={[
-                  styles.progressLabel,
-                  bridgeStep >= 3 && styles.progressLabelActive,
-                ]}
-              >
-                3. Receive
-              </Text>
+              {BRIDGE_STEPS.map((s, i) => {
+                const currentStep = getStepIndex();
+                const isStepCompleted =
+                  i < currentStep - 1 ||
+                  (i === currentStep - 1 && bridgeStatus?.completed);
+                const isCurrent =
+                  i === currentStep - 1 && !bridgeStatus?.completed;
+                return (
+                  <Text
+                    key={s.key}
+                    style={[
+                      styles.progressLabel,
+                      (isStepCompleted || isCurrent) &&
+                        styles.progressLabelActive,
+                    ]}
+                  >
+                    {i + 1}. {s.label}
+                  </Text>
+                );
+              })}
             </View>
 
-            {bridgeStep === 3 && (
+            {/* Dynamic polling confirmations badge & progress bar */}
+            {bridgeStatus &&
+              bridgeStatus.requiredConfirmations > 0 &&
+              !bridgeStatus.completed && (
+                <View style={styles.confirmationBox}>
+                  <View style={styles.confirmationHeader}>
+                    <View style={styles.confirmationPulseDot} />
+                    <Text style={styles.confirmationLabel}>
+                      Lock Confirmations
+                    </Text>
+                    <Text style={styles.confirmationCount}>
+                      {bridgeStatus.confirmations} /{" "}
+                      {bridgeStatus.requiredConfirmations}
+                    </Text>
+                  </View>
+                  <View style={styles.confirmationProgressBar}>
+                    <View
+                      style={[
+                        styles.confirmationProgressFill,
+                        {
+                          width: `${Math.min(
+                            100,
+                            Math.max(
+                              5,
+                              Math.round(
+                                (bridgeStatus.confirmations /
+                                  bridgeStatus.requiredConfirmations) *
+                                  100
+                              )
+                            )
+                          )}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                </View>
+              )}
+
+            {bridgeStatus?.txHash ? (
+              <Text style={styles.txHash}>
+                TX: {bridgeStatus.txHash.slice(0, 12)}...
+              </Text>
+            ) : null}
+
+            {bridgeStatus?.completed && (
               <Button
                 title="Back to Wallet"
                 onPress={handleDone}
-                style={[
-                  styles.actionBtn,
-                  { marginTop: 40, backgroundColor: COLORS.primary },
-                ]}
+                style={{
+                  ...styles.actionBtn,
+                  marginTop: 40,
+                  backgroundColor: COLORS.primary,
+                }}
               />
             )}
           </View>
@@ -390,63 +615,53 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     marginTop: 10,
   },
-  horizontalScroll: {
-    marginBottom: 16,
+  selectorContainer: {
+    marginBottom: 8,
   },
-  networkCard: {
+  selectorButton: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#F5F5F5",
+    justifyContent: "space-between",
+    backgroundColor: COLORS.white,
+    height: 52,
     paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 100,
-    marginRight: 10,
-    gap: 8,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: "#E0E0E0",
+    borderColor: "#DDE5DF",
   },
-  networkCardActive: {
-    backgroundColor: COLORS.primary,
-    borderColor: COLORS.primary,
-  },
-  networkName: {
-    fontSize: 14,
-    color: COLORS.primary,
+  selectorValue: {
+    fontSize: 15,
     fontFamily: "Outfit_500Medium",
+    color: COLORS.black,
   },
-  networkNameActive: {
-    color: COLORS.secondary,
-    fontFamily: "Outfit_700Bold",
-  },
-  tokenGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 10,
-    marginBottom: 20,
-  },
-  tokenCard: {
-    flex: 1,
-    minWidth: "22%",
-    height: 44,
-    backgroundColor: "#F5F5F5",
-    borderRadius: 22,
-    justifyContent: "center",
-    alignItems: "center",
+  selectorOptions: {
+    marginTop: 6,
+    backgroundColor: COLORS.white,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: "#E0E0E0",
+    borderColor: "#DDE5DF",
+    overflow: "hidden",
   },
-  tokenCardActive: {
-    backgroundColor: COLORS.primary,
-    borderColor: COLORS.primary,
+  selectorOption: {
+    minHeight: 48,
+    paddingHorizontal: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderBottomWidth: 1,
+    borderBottomColor: "#EEF2EF",
   },
-  tokenText: {
+  selectorOptionActive: {
+    backgroundColor: "#F0F7F2",
+  },
+  selectorOptionText: {
     fontSize: 14,
-    color: COLORS.primary,
-    fontFamily: "Outfit_600SemiBold",
+    fontFamily: "Outfit_400Regular",
+    color: COLORS.black,
   },
-  tokenTextActive: {
-    color: COLORS.secondary,
-    fontFamily: "Outfit_700Bold",
+  selectorOptionTextActive: {
+    fontFamily: "Outfit_600SemiBold",
+    color: COLORS.primary,
   },
   amountInputContainer: {
     flexDirection: "row",
@@ -456,7 +671,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 16,
     height: 56,
-    marginBottom: 24,
+    marginBottom: 12,
     backgroundColor: "#FDFDFD",
   },
   amountInput: {
@@ -469,6 +684,25 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: "Outfit_700Bold",
     color: COLORS.primary,
+  },
+  errorText: {
+    fontSize: 13,
+    color: "#CC0000",
+    fontFamily: "Outfit_500Medium",
+    marginBottom: 12,
+    textAlign: "center",
+  },
+  loadingQuoteContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    marginVertical: 20,
+  },
+  loadingQuoteText: {
+    fontSize: 14,
+    color: "#666",
+    fontFamily: "Outfit_500Medium",
   },
   actionBtn: {
     marginTop: 10,
@@ -518,7 +752,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingTop: 40,
   },
-  successOuter: {
+  statusCircleOuter: {
     width: 140,
     height: 140,
     justifyContent: "center",
@@ -552,20 +786,72 @@ const styles = StyleSheet.create({
     marginBottom: 40,
     paddingHorizontal: 20,
   },
-  progressLineContainer: {
+  progressContainer: {
     flexDirection: "row",
     alignItems: "center",
     width: "70%",
     justifyContent: "center",
   },
   progressDot: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     backgroundColor: "#E0E0E0",
+    justifyContent: "center",
+    alignItems: "center",
   },
   progressDotActive: {
     backgroundColor: COLORS.primary,
+  },
+  progressDotCurrent: {
+    backgroundColor: COLORS.primary,
+    borderWidth: 2,
+    borderColor: "#4ADE80",
+    transform: [{ scale: 1.15 }],
+  },
+  confirmationBox: {
+    width: "82%",
+    backgroundColor: "#F4FAF6",
+    borderRadius: 14,
+    padding: 14,
+    marginTop: 24,
+    borderWidth: 1,
+    borderColor: "#D1E7DD",
+  },
+  confirmationHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 8,
+  },
+  confirmationPulseDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#16A34A",
+    marginRight: 6,
+  },
+  confirmationLabel: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: "Outfit_600SemiBold",
+    color: "#166534",
+  },
+  confirmationCount: {
+    fontSize: 13,
+    fontFamily: "Outfit_700Bold",
+    color: "#166534",
+  },
+  confirmationProgressBar: {
+    height: 6,
+    backgroundColor: "#E2E8F0",
+    borderRadius: 3,
+    overflow: "hidden",
+  },
+  confirmationProgressFill: {
+    height: "100%",
+    backgroundColor: "#16A34A",
+    borderRadius: 3,
   },
   progressLine: {
     flex: 1,
@@ -591,5 +877,11 @@ const styles = StyleSheet.create({
   progressLabelActive: {
     color: COLORS.primary,
     fontFamily: "Outfit_700Bold",
+  },
+  txHash: {
+    fontSize: 11,
+    color: "#999",
+    fontFamily: "Outfit_400Regular",
+    marginTop: 16,
   },
 });
