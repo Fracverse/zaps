@@ -59,6 +59,12 @@ export default function CircleLayout() {
         }}
       />
       <Stack.Screen
+        name="members/[address]"
+        options={{
+          title: "Member Profile",
+        }}
+      />
+      <Stack.Screen
         name="invite"
         options={{
           title: "Invite Members",

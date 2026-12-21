@@ -1,4 +1,8 @@
-import { fetchCircleMembers } from "../src/services/circleMembers";
+import {
+  fetchCircleMemberProfile,
+  fetchCircleMembers,
+  fetchMemberContributions,
+} from "../src/services/circleMembers";
 import { apiFetch } from "../src/services/api";
 import {
   contributionStatusMeta,
@@ -137,5 +141,93 @@ describe("member list helpers (#1164)", () => {
     );
     expect(info.title).toBe("Members only");
     expect(info.retryable).toBe(false);
+  });
+});
+
+describe("member profile service (#1165)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("loads a member profile from the backend", async () => {
+    mockApiFetch.mockResolvedValueOnce(
+      jsonResponse({
+        address: "GADA",
+        username: "ada",
+        display_name: "Ada L",
+        role: "admin",
+        joined_at: "2026-11-01T00:00:00Z",
+        total_contributed: "999",
+      })
+    );
+
+    const result = await fetchCircleMemberProfile("c-1", "GADA");
+    expect(String(mockApiFetch.mock.calls[0][0])).toContain(
+      "/api/circles/c-1/members/GADA"
+    );
+    expect(result).toMatchObject({
+      available: true,
+      profile: { username: "ada", role: "admin" },
+    });
+    expect(JSON.stringify(result)).not.toContain("999");
+  });
+
+  it.each([403, 404, 405, 410])(
+    "reports the profile as unavailable on HTTP %i",
+    async (status) => {
+      mockApiFetch.mockResolvedValueOnce(
+        jsonResponse({ error: "not_found" }, status)
+      );
+      await expect(fetchCircleMemberProfile("c-1", "GX")).resolves.toEqual({
+        available: false,
+      });
+    }
+  );
+
+  it("still throws on a server failure so it can be retried", async () => {
+    mockApiFetch.mockResolvedValueOnce(
+      jsonResponse({ error: "internal" }, 500)
+    );
+    await expect(fetchCircleMemberProfile("c-1", "GX")).rejects.toMatchObject({
+      statusCode: 500,
+    });
+  });
+
+  it("keeps only display fields of a member's contributions", async () => {
+    mockApiFetch.mockResolvedValueOnce(
+      jsonResponse({
+        contributions: [
+          {
+            id: "k-1",
+            amount: "100",
+            asset: "USDC",
+            status: "confirmed",
+            is_late: true,
+            created_at: "2026-11-02T00:00:00Z",
+            tx_hash: "deadbeef",
+            destination: "GDEST",
+            reference: "memo-1",
+            failure_reason: "nope",
+          },
+          { id: "broken" },
+        ],
+      })
+    );
+
+    const items = await fetchMemberContributions("c-1", "GADA", 5);
+    const url = String(mockApiFetch.mock.calls[0][0]);
+    expect(url).toContain("/api/circles/c-1/contributions?");
+    expect(url).toContain("member=GADA");
+    expect(items).toEqual([
+      {
+        id: "k-1",
+        amount: "100",
+        asset: "USDC",
+        status: "confirmed",
+        is_late: true,
+        created_at: "2026-11-02T00:00:00Z",
+      },
+    ]);
+    expect(JSON.stringify(items)).not.toMatch(/deadbeef|GDEST|memo-1|nope/);
   });
 });

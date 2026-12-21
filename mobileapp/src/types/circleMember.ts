@@ -32,3 +32,31 @@ export interface CircleMembersPage {
   per_page: number;
   has_more: boolean;
 }
+
+/**
+ * A member's profile inside one circle. Contains no contact details, wallet
+ * address display, balances or transaction hashes.
+ */
+export interface CircleMemberProfile {
+  address: string;
+  username: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
+  role: CircleMemberRole;
+  contribution_status: MemberContributionStatus | null;
+  joined_at: string | null;
+}
+
+/** A profile lookup either succeeds or reports that the profile is unavailable. */
+export type CircleMemberProfileResult =
+  { available: true; profile: CircleMemberProfile } | { available: false };
+
+/** One contribution the viewer is allowed to see for a member. */
+export interface CircleMemberContribution {
+  id: string;
+  amount: string;
+  asset: string | null;
+  status: string;
+  is_late: boolean;
+  created_at: string;
+}

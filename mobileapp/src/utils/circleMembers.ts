@@ -88,3 +88,17 @@ export function memberListError(error: unknown): CircleErrorInfo {
       }
     : info;
 }
+
+/** "Confirmed", "Pending"... for a backend contribution status. */
+export function contributionActivityLabel(status: string): string {
+  const clean = status.trim().replace(/_/g, " ").toLowerCase();
+  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : "Unknown";
+}
+
+/** "100 USDC" (or just the amount when the asset is not recorded). */
+export function formatContributionAmount(
+  amount: string,
+  asset: string | null
+): string {
+  return asset ? `${amount} ${asset}` : amount;
+}
