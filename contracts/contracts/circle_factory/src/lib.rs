@@ -103,8 +103,8 @@ impl CircleFactory {
 
         let client = CircleClient::new(&env, &circle_contract);
         let circle_id = match client.try_create_circle(&creator, &asset, &max_payout) {
-            Ok(circle_id) => circle_id,
-            Err(_) => return Err(Error::CircleCreationFailed),
+            Ok(Ok(circle_id)) => circle_id,
+            _ => return Err(Error::CircleCreationFailed),
         };
         let registration = CircleRegistration {
             id,

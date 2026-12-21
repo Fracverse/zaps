@@ -85,7 +85,7 @@ fn multiple_assets_are_isolated_per_circle() {
 #[test]
 fn supported_assets_are_authorized_queryable_and_used_for_financial_operations() {
     let c = setup();
-    let other = asset(&c.env, &[&c.alice]);
+    let other = asset(&c.env, &[&c.alice, &c.bob]);
 
     assert!(c.client.is_supported_asset(&c.token));
     assert!(!c.client.is_supported_asset(&other));
@@ -707,17 +707,17 @@ fn test_contribution_deadline_validation() {
     );
 
     // Boundary 1: Within deadline (timestamp < deadline)
-    c.env.ledger().set_timestamp(999_999);
+    c.env.ledger().with_mut(|li| li.timestamp = 999_999);
     assert!(c.client.is_circle_active(&id));
     assert!(c.client.try_contribute(&id, &c.alice, &50).is_ok());
 
     // Boundary 2: Exact deadline boundary (timestamp == deadline)
-    c.env.ledger().set_timestamp(1_000_000);
+    c.env.ledger().with_mut(|li| li.timestamp = 1_000_000);
     assert!(c.client.is_circle_active(&id));
     assert!(c.client.try_contribute(&id, &c.alice, &50).is_ok());
 
     // Boundary 3: Expired period (timestamp == deadline + 1)
-    c.env.ledger().set_timestamp(1_000_001);
+    c.env.ledger().with_mut(|li| li.timestamp = 1_000_001);
     assert!(!c.client.is_circle_active(&id));
     assert_eq!(
         c.client.try_contribute(&id, &c.alice, &50),
@@ -735,15 +735,15 @@ fn test_contribution_deadline_validation() {
     let goal_id = c.client.create_goal(&id, &c.admin, &300, &2_000_000);
 
     // Contributing to goal before deadline succeeds
-    c.env.ledger().set_timestamp(1_999_999);
+    c.env.ledger().with_mut(|li| li.timestamp = 1_999_999);
     assert!(c.client.try_contribute_to_goal(&id, &goal_id, &c.alice, &100).is_ok());
 
     // Contributing to goal at exact boundary succeeds
-    c.env.ledger().set_timestamp(2_000_000);
+    c.env.ledger().with_mut(|li| li.timestamp = 2_000_000);
     assert!(c.client.try_contribute_to_goal(&id, &goal_id, &c.alice, &50).is_ok());
 
     // Contributing to goal past deadline fails
-    c.env.ledger().set_timestamp(2_000_001);
+    c.env.ledger().with_mut(|li| li.timestamp = 2_000_001);
     assert_eq!(
         c.client.try_contribute_to_goal(&id, &goal_id, &c.alice, &50),
         Err(Ok(Error::DeadlineExpired))
