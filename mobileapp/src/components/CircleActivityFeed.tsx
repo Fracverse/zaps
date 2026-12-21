@@ -10,13 +10,28 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { COLORS } from "../constants/colors";
-import { CircleServiceError, fetchCircleActivity } from "../services/circleService";
+import { fetchCircleActivity } from "../services/circleService";
+import { isCircleActivityEvent } from "../services/circleRealtime";
+import { useCircleRealtime } from "../hooks/useCircleRealtime";
+import { mergeUniqueById } from "../utils/circleOperations";
 import type { CircleActivity } from "../types/circleActivity";
+import {
+  CircleEmptyState,
+  CircleErrorState,
+  CircleLoadingState,
+} from "./CircleStateViews";
+import {
+  logCircleError,
+  toCircleErrorInfo,
+  type CircleErrorInfo,
+} from "../utils/circleErrors";
 
 interface CircleActivityFeedProps {
   circleId: string;
   onActivityPress?: (activity: CircleActivity) => void;
   onRefresh?: () => void;
+  /** Optional next step shown when the circle has no activity yet. */
+  emptyAction?: { label: string; onPress: () => void };
 }
 
 function getActivityIcon(
@@ -124,12 +139,13 @@ export function CircleActivityFeed({
   circleId,
   onActivityPress,
   onRefresh,
+  emptyAction,
 }: CircleActivityFeedProps) {
   const requestId = useRef(0);
   const [activities, setActivities] = useState<CircleActivity[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<CircleErrorInfo | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -141,7 +157,7 @@ export function CircleActivityFeed({
 
       if (isInitialLoad) {
         setLoading(true);
-        setError("");
+        setError(null);
         setCursor(null);
         setActivities([]);
       }
@@ -163,13 +179,8 @@ export function CircleActivityFeed({
         setHasMore(page.has_more);
       } catch (loadError) {
         if (currentRequestId !== requestId.current) return;
-        setError(
-          loadError instanceof CircleServiceError
-            ? loadError.message
-            : loadError instanceof Error
-              ? loadError.message
-              : "Unable to load activities"
-        );
+        logCircleError("circle activity load", loadError);
+        setError(toCircleErrorInfo(loadError));
       } finally {
         if (currentRequestId === requestId.current) {
           setLoading(false);
@@ -188,6 +199,41 @@ export function CircleActivityFeed({
     };
   }, [circleId]);
 
+  // Silent refresh of the first page for live updates and the polling fallback.
+  // Fresh items go first and existing items are kept once each (deduped by id),
+  // so the list is never cleared and no activity appears twice.
+  const refreshInFlight = useRef(false);
+  const refreshPending = useRef(false);
+  const refreshFirstPage = useCallback(async () => {
+    if (refreshInFlight.current) {
+      refreshPending.current = true;
+      return;
+    }
+    refreshInFlight.current = true;
+    try {
+      const page = await fetchCircleActivity(circleId, null, 20);
+      setActivities((prev) => mergeUniqueById(page.activities, prev));
+      setError(null);
+    } catch (refreshError) {
+      // Keep the list on screen; the next event or fallback tick retries.
+      logCircleError("circle activity refresh", refreshError);
+    } finally {
+      refreshInFlight.current = false;
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        void refreshFirstPage();
+      }
+    }
+  }, [circleId]);
+
+  const { status: realtimeStatus } = useCircleRealtime({
+    circleId,
+    onEvent: (event) => {
+      if (isCircleActivityEvent(event.type)) void refreshFirstPage();
+    },
+    onFallbackRefresh: () => void refreshFirstPage(),
+  });
+
   const handleRefresh = async () => {
     setRefreshing(true);
     await loadActivities(false);
@@ -202,89 +248,61 @@ export function CircleActivityFeed({
   };
 
   if (loading) {
-    return (
-      <View
-        style={styles.centered}
-        accessibilityRole="status"
-        accessibilityLabel="Loading activities"
-      >
-        <ActivityIndicator size="large" color={COLORS.primary} />
-        <Text style={styles.loadingText}>Loading activities...</Text>
-      </View>
-    );
+    return <CircleLoadingState label="Loading activities..." />;
   }
 
   if (error && activities.length === 0) {
     return (
-      <View
-        style={styles.centered}
-        accessibilityRole="alert"
-        accessibilityLabel="Error loading activities"
-      >
-        <Ionicons
-          name="alert-circle-outline"
-          size={44}
-          color={COLORS.primary}
-          accessibilityHidden={true}
-        />
-        <Text style={styles.errorText}>{error}</Text>
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel="Retry loading activities"
-          onPress={() => void loadActivities()}
-          style={styles.retryButton}
-        >
-          <Text style={styles.retryButtonText}>Try again</Text>
-        </TouchableOpacity>
-      </View>
+      <CircleErrorState error={error} onRetry={() => void loadActivities()} />
     );
   }
 
   if (activities.length === 0) {
     return (
-      <View
-        style={styles.centered}
-        accessibilityRole="status"
-        accessibilityLabel="No activities"
-      >
-        <Ionicons
-          name="inbox-outline"
-          size={44}
-          color="#CCC"
-          accessibilityHidden={true}
-        />
-        <Text style={styles.emptyText}>No activities yet</Text>
-      </View>
+      <CircleEmptyState
+        icon="chatbubbles-outline"
+        title="No activity yet"
+        message="Joins, contributions, goals and payouts will appear here as the circle gets going."
+        actionLabel={emptyAction?.label}
+        onAction={emptyAction?.onPress}
+      />
     );
   }
 
   return (
-    <FlatList
-      data={activities}
-      keyExtractor={(item) => item.id}
-      renderItem={({ item }) => (
-        <ActivityItem
-          activity={item}
-          onPress={() => onActivityPress?.(item)}
-        />
-      )}
-      onRefresh={handleRefresh}
-      refreshing={refreshing}
-      onEndReached={handleLoadMore}
-      onEndReachedThreshold={0.3}
-      ListFooterComponent={
-        loadingMore ? (
-          <View
-            style={styles.footerLoader}
-            accessibilityRole="status"
-            accessibilityLabel="Loading more activities"
-          >
-            <ActivityIndicator size="small" color={COLORS.primary} />
-          </View>
-        ) : null
-      }
-      scrollIndicatorInsets={{ right: 1 }}
-    />
+    <>
+      {realtimeStatus === "reconnecting" ? (
+        <Text style={styles.liveBanner} accessibilityRole="text">
+          Reconnecting to live updates. Showing the latest activity.
+        </Text>
+      ) : null}
+      <FlatList
+        data={activities}
+        keyExtractor={(item) => item.id}
+        renderItem={({ item }) => (
+          <ActivityItem
+            activity={item}
+            onPress={() => onActivityPress?.(item)}
+          />
+        )}
+        onRefresh={handleRefresh}
+        refreshing={refreshing}
+        onEndReached={handleLoadMore}
+        onEndReachedThreshold={0.3}
+        ListFooterComponent={
+          loadingMore ? (
+            <View
+              style={styles.footerLoader}
+              accessibilityRole="status"
+              accessibilityLabel="Loading more activities"
+            >
+              <ActivityIndicator size="small" color={COLORS.primary} />
+            </View>
+          ) : null
+        }
+        scrollIndicatorInsets={{ right: 1 }}
+      />
+    </>
   );
 }
 
@@ -301,6 +319,14 @@ function getTimeAgo(date: Date): string {
 }
 
 const styles = StyleSheet.create({
+  liveBanner: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: "#666",
+    backgroundColor: "#FFF7E6",
+    textAlign: "center",
+  },
   centered: {
     flex: 1,
     justifyContent: "center",
