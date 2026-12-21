@@ -51,6 +51,13 @@ pub enum Error {
     DuplicateSplit = 11,
     SplitNotFound = 12,
     ParticipantNotFound = 13,
+    Unauthorized = 14,
+    InvalidStatus = 15,
+    InvalidContribution = 16,
+    AlreadyRefunded = 17,
+    AlreadyApproved = 18,
+    ApprovalRequired = 19,
+    InvalidApprovalThreshold = 20,
 }
 
 #[contracttype]
@@ -109,6 +116,16 @@ pub struct Split {
     pub deadline: Option<u64>,
     pub status: SplitStatus,
     pub created_at: u64,
+    pub collected: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovalProgress {
+    pub split_id: u64,
+    pub operation: Symbol,
+    pub approvals: u32,
+    pub required: u32,
 }
 
 #[contracttype]
@@ -128,6 +145,12 @@ enum DataKey {
     Allocations(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
+    Paid(u64, Address),
+    Collected(u64),
+    Refunded(u64, Address),
+    Approval(u64, Symbol, Address),
+    ApprovalCount(u64, Symbol),
+    ApprovalThreshold(u64, Symbol),
 }
 
 #[contract]
@@ -207,6 +230,7 @@ impl SplitManagerContract {
             deadline: params.deadline,
             status: SplitStatus::Active,
             created_at: env.ledger().timestamp(),
+            collected: 0,
         };
         init_split(&env, &split, &allocations)?;
 
@@ -217,6 +241,57 @@ impl SplitManagerContract {
         env.events()
             .publish((Symbol::new(&env, "split_created"), id, creator), split);
         Ok(id)
+    }
+
+    /// Record a contribution for a listed participant. The caller must be
+    /// the participant; no relayer can spend another user's allocation.
+    pub fn contribute(env: Env, split_id: u64, payer: Address, amount: i128) -> Result<(), Error> {
+        payer.require_auth();
+        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.status != SplitStatus::Active || amount <= 0 {
+            return Err(Error::InvalidContribution);
+        }
+        if split.deadline.map(|deadline| env.ledger().timestamp() > deadline).unwrap_or(false) {
+            return Err(Error::InvalidStatus);
+        }
+        let allocation = Self::get_allocation(env.clone(), split_id, payer.clone())?;
+        let paid = read::<i128>(&env, &DataKey::Paid(split_id, payer.clone())).unwrap_or(0);
+        let remaining = allocation.checked_sub(paid).ok_or(Error::InvalidContribution)?;
+        if amount > remaining { return Err(Error::InvalidContribution); }
+        let new_paid = paid.checked_add(amount).ok_or(Error::InvalidContribution)?;
+        let collected = split.collected.checked_add(amount).ok_or(Error::InvalidContribution)?;
+        put(&env, &DataKey::Paid(split_id, payer.clone()), &new_paid);
+        put(&env, &DataKey::Collected(split_id), &collected);
+        split.collected = collected;
+        if collected == split.total_amount { split.status = SplitStatus::Funded; }
+        put(&env, &DataKey::Split(split_id), &split);
+        env.events().publish((Symbol::new(&env, "contribution_made"), split_id, payer), amount);
+        Ok(())
+    }
+
+    /// Cancel an open split. Only its creator may cancel it.
+    pub fn cancel(env: Env, split_id: u64, creator: Address) -> Result<(), Error> {
+        creator.require_auth();
+        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator || !matches!(split.status, SplitStatus::Active | SplitStatus::Funded) {
+            return Err(Error::Unauthorized);
+        }
+        split.status = SplitStatus::Cancelled;
+        put(&env, &DataKey::Split(split_id), &split);
+        env.events().publish((Symbol::new(&env, "split_cancelled"), split_id, creator), ());
+        Ok(())
+    }
+
+    /// Mark a funded split as settled. The creator authorizes release of the
+    /// escrow; the escrow contract must independently enforce custody rules.
+    pub fn release(env: Env, split_id: u64, creator: Address) -> Result<(), Error> {
+        creator.require_auth();
+        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator || split.status != SplitStatus::Funded { return Err(Error::Unauthorized); }
+        split.status = SplitStatus::Settled;
+        put(&env, &DataKey::Split(split_id), &split);
+        env.events().publish((Symbol::new(&env, "funds_released"), split_id, creator), split.total_amount);
+        Ok(())
     }
 
     // ── Queries ───────────────────────────────────────────────────────────
