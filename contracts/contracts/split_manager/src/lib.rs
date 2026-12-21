@@ -51,6 +51,7 @@ pub enum Error {
     DuplicateSplit = 11,
     SplitNotFound = 12,
     ParticipantNotFound = 13,
+    InvalidTransition = 14,
 }
 
 #[contracttype]
@@ -71,11 +72,23 @@ pub enum SplitMethod {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum SplitStatus {
-    Active = 0,
-    Funded = 1,
-    Settled = 2,
-    Cancelled = 3,
-    Expired = 4,
+    Created = 0,
+    AwaitingParticipants = 1,
+    Active = 2,
+    PartiallyPaid = 3,
+    FullyFunded = 4,
+    Completed = 5,
+    Cancelled = 6,
+    Expired = 7,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatusChange {
+    pub from: SplitStatus,
+    pub to: SplitStatus,
+    pub changed_at: u64,
+    pub actor: Address,
 }
 
 /// Creator-supplied configuration for a new split.
@@ -126,6 +139,7 @@ enum DataKey {
     Asset(Address),
     Split(u64),
     Allocations(u64),
+    StatusHistory(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
 }
@@ -205,10 +219,14 @@ impl SplitManagerContract {
             method: params.method,
             participant_count: allocations.len(),
             deadline: params.deadline,
-            status: SplitStatus::Active,
+            status: SplitStatus::Created,
             created_at: env.ledger().timestamp(),
         };
         init_split(&env, &split, &allocations)?;
+
+        // A split with a concrete participant list is immediately ready to accept
+        // contributions. Keep the initial Created state in history for indexing.
+        transition(&env, id, SplitStatus::Active, &creator)?;
 
         put(&env, &reference_key, &id);
         env.storage().instance().set(&DataKey::SplitCount, &id);
@@ -228,6 +246,27 @@ impl SplitManagerContract {
     /// Every participant's share, in the order the creator listed them.
     pub fn get_allocations(env: Env, split_id: u64) -> Result<Vec<Allocation>, Error> {
         read(&env, &DataKey::Allocations(split_id)).ok_or(Error::SplitNotFound)
+    }
+
+    /// Return the append-only lifecycle history for indexing and audit views.
+    pub fn get_status_history(env: Env, split_id: u64) -> Result<Vec<StatusChange>, Error> {
+        read(&env, &DataKey::StatusHistory(split_id)).ok_or(Error::SplitNotFound)
+    }
+
+    /// Apply a creator-authorized lifecycle transition. Contributions and
+    /// deadline expiry use the same transition validator internally.
+    pub fn transition_status(
+        env: Env,
+        split_id: u64,
+        next: SplitStatus,
+        actor: Address,
+    ) -> Result<(), Error> {
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if actor != split.creator {
+            return Err(Error::ParticipantNotFound);
+        }
+        actor.require_auth();
+        transition(&env, split_id, next, &actor)
     }
 
     pub fn get_allocation(env: Env, split_id: u64, participant: Address) -> Result<i128, Error> {
@@ -300,7 +339,7 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
         SplitMethod::Custom | SplitMethod::Itemized => params.amounts.clone(),
     };
     if amounts.len() != count {
-        return Err(Error::InvalidAllocation);
+        return Err(Error::InvalidTransition);
     }
 
     let mut allocated: i128 = 0;
@@ -354,6 +393,31 @@ fn init_split(env: &Env, split: &Split, allocations: &Vec<Allocation>) -> Result
     }
     put(env, &key, split);
     put(env, &DataKey::Allocations(split.id), allocations);
+    put(env, &DataKey::StatusHistory(split.id), &Vec::<StatusChange>::new(env));
+    Ok(())
+}
+
+fn valid_transition(from: SplitStatus, to: SplitStatus) -> bool {
+    matches!((from, to),
+        (SplitStatus::Created, SplitStatus::AwaitingParticipants | SplitStatus::Active | SplitStatus::Cancelled) |
+        (SplitStatus::AwaitingParticipants, SplitStatus::Active | SplitStatus::Cancelled | SplitStatus::Expired) |
+        (SplitStatus::Active, SplitStatus::PartiallyPaid | SplitStatus::FullyFunded | SplitStatus::Cancelled | SplitStatus::Expired) |
+        (SplitStatus::PartiallyPaid, SplitStatus::FullyFunded | SplitStatus::Cancelled | SplitStatus::Expired) |
+        (SplitStatus::FullyFunded, SplitStatus::Completed | SplitStatus::Cancelled))
+}
+
+fn transition(env: &Env, split_id: u64, next: SplitStatus, actor: &Address) -> Result<(), Error> {
+    let mut split: Split = read(env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+    if split.status == next || !valid_transition(split.status, next) {
+        return Err(Error::InvalidAllocation);
+    }
+    let from = split.status;
+    split.status = next;
+    put(env, &DataKey::Split(split_id), &split);
+    let mut history: Vec<StatusChange> = read(env, &DataKey::StatusHistory(split_id)).unwrap_or(Vec::new(env));
+    history.push_back(StatusChange { from, to: next, changed_at: env.ledger().timestamp(), actor: actor.clone() });
+    put(env, &DataKey::StatusHistory(split_id), &history);
+    env.events().publish((Symbol::new(env, "status_changed"), split_id, from, next), actor.clone());
     Ok(())
 }
 
