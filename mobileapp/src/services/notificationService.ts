@@ -10,6 +10,7 @@ const API_BASE = process.env.EXPO_PUBLIC_API_URL || "https://api.zaps.app";
 
 export const NOTIFICATION_CATEGORIES = {
   TRANSACTION: "TRANSACTION",
+  CIRCLE_ANNOUNCEMENT: "CIRCLE_ANNOUNCEMENT",
 };
 
 export async function initNotificationCategoriesAsync(): Promise<void> {
@@ -34,6 +35,21 @@ export async function initNotificationCategoriesAsync(): Promise<void> {
         {
           identifier: "MARK_READ",
           buttonTitle: "Mark Read",
+          options: { opensAppToForeground: false },
+        },
+      ]
+    );
+    await Notifications.setNotificationCategoryAsync(
+      NOTIFICATION_CATEGORIES.CIRCLE_ANNOUNCEMENT,
+      [
+        {
+          identifier: "VIEW_ANNOUNCEMENT",
+          buttonTitle: "View Circle",
+          options: { opensAppToForeground: true },
+        },
+        {
+          identifier: "DISMISS",
+          buttonTitle: "Dismiss",
           options: { opensAppToForeground: false },
         },
       ]
@@ -177,6 +193,21 @@ export function getNotificationDeepLink(data: any): string | null {
     return `/transaction/${data.transactionId}`;
   }
 
+  if (
+    data.target === "circle_transaction" &&
+    typeof data.circleId === "string" &&
+    typeof data.transactionId === "string"
+  ) {
+    return `/circle/${data.circleId}/transaction/${data.transactionId}`;
+  }
+
+  if (
+    data.target === "circle_announcement" &&
+    typeof data.circleId === "string"
+  ) {
+    return `/circle/${data.circleId}`;
+  }
+
   if (data.target === "payment" && typeof data.paymentId === "string") {
     return `/transaction/${data.paymentId}`;
   }
@@ -218,5 +249,89 @@ export async function handleNotificationResponse(
     router.push("/(personal)/home");
   } catch (error) {
     console.warn("handleNotificationResponse error", error);
+  }
+}
+
+export interface CircleAnnouncementNotificationInput {
+  circleId: string;
+  circleName?: string;
+  announcementId: string;
+  title: string;
+  body: string;
+  authorName: string;
+  /** User-level notification preference (defaults to stored app preference). */
+  userNotificationsEnabled?: boolean;
+  /** Circle-level announcement preference. */
+  circleNotificationsEnabled?: boolean;
+  /** Author's explicit toggle choice when publishing. */
+  notifyRequested?: boolean;
+}
+
+export interface CircleAnnouncementNotificationResult {
+  queued: boolean;
+  reason?: "disabled_by_user" | "disabled_by_circle" | "not_requested" | "error";
+}
+
+export function shouldNotifyCircleAnnouncement(options: {
+  userEnabled: boolean;
+  circleEnabled: boolean;
+  notifyRequested: boolean;
+}): { allowed: boolean; reason?: CircleAnnouncementNotificationResult["reason"] } {
+  if (!options.notifyRequested) {
+    return { allowed: false, reason: "not_requested" };
+  }
+  if (!options.userEnabled) {
+    return { allowed: false, reason: "disabled_by_user" };
+  }
+  if (!options.circleEnabled) {
+    return { allowed: false, reason: "disabled_by_circle" };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Triggers / enqueues a circle announcement notification on publish while
+ * respecting user-level and circle-level notification preferences.
+ */
+export async function enqueueCircleAnnouncementNotification(
+  input: CircleAnnouncementNotificationInput
+): Promise<CircleAnnouncementNotificationResult> {
+  const userEnabled =
+    input.userNotificationsEnabled !== undefined
+      ? input.userNotificationsEnabled
+      : await getStoredNotificationPreference();
+  const circleEnabled = input.circleNotificationsEnabled !== false;
+  const notifyRequested = input.notifyRequested !== false;
+
+  const decision = shouldNotifyCircleAnnouncement({
+    userEnabled,
+    circleEnabled,
+    notifyRequested,
+  });
+
+  if (!decision.allowed) {
+    return { queued: false, reason: decision.reason };
+  }
+
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: input.circleName
+          ? `${input.circleName}: ${input.title}`
+          : input.title,
+        body: `${input.authorName}: ${input.body}`,
+        categoryIdentifier: NOTIFICATION_CATEGORIES.CIRCLE_ANNOUNCEMENT,
+        data: {
+          target: "circle_announcement",
+          circleId: input.circleId,
+          announcementId: input.announcementId,
+        },
+      },
+      trigger: null,
+    });
+    return { queued: true };
+  } catch (error) {
+    console.warn("enqueueCircleAnnouncementNotification error", error);
+    return { queued: false, reason: "error" };
   }
 }

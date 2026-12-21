@@ -228,6 +228,16 @@ function LayoutContent() {
           options={{ animation: "slide_from_right" }}
         />
 
+        {/* Circle feed, announcements (#1189), and transaction details */}
+        <Stack.Screen
+          name="circle/[id]/index"
+          options={{ animation: "slide_from_right" }}
+        />
+        <Stack.Screen
+          name="circle/[id]/transaction/[txId]"
+          options={{ animation: "slide_from_right" }}
+        />
+
         {/* Non-critical info screens — deferred animation for faster perceived load */}
         <Stack.Screen name="faq" options={{ animation: "fade" }} />
         <Stack.Screen name="terms-of-service" options={{ animation: "fade" }} />
