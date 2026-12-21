@@ -265,8 +265,52 @@ impl SplitManagerContract {
         if actor != split.creator {
             return Err(Error::ParticipantNotFound);
         }
+        if next == SplitStatus::Expired
+            && split.deadline.map(|deadline| env.ledger().timestamp() > deadline) != Some(true)
+        {
+            return Err(Error::InvalidDeadline);
+        }
         actor.require_auth();
         transition(&env, split_id, next, &actor)
+    }
+
+    /// Change the contribution deadline. Only the creator may modify it, and a
+    /// deadline cannot be moved into the past according to ledger time.
+    pub fn update_deadline(
+        env: Env,
+        split_id: u64,
+        creator: Address,
+        deadline: Option<u64>,
+    ) -> Result<(), Error> {
+        let mut split: Split = read(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if creator != split.creator {
+            return Err(Error::ParticipantNotFound);
+        }
+        creator.require_auth();
+        if let Some(value) = deadline {
+            if value <= env.ledger().timestamp() {
+                return Err(Error::InvalidDeadline);
+            }
+        }
+        if matches!(split.status, SplitStatus::Completed | SplitStatus::Cancelled | SplitStatus::Expired) {
+            return Err(Error::InvalidTransition);
+        }
+        split.deadline = deadline;
+        put(&env, &DataKey::Split(split_id), &split);
+        env.events().publish((Symbol::new(&env, "deadline_updated"), split_id), deadline);
+        Ok(())
+    }
+
+    /// Mark a split expired once the Stellar ledger time is beyond its deadline.
+    /// Expiry is permissionless so a stale split cannot remain open forever.
+    pub fn expire(env: Env, split_id: u64) -> Result<(), Error> {
+        let split: Split = read(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        let deadline = split.deadline.ok_or(Error::InvalidDeadline)?;
+        if env.ledger().timestamp() <= deadline {
+            return Err(Error::InvalidDeadline);
+        }
+        let actor = split.creator;
+        transition(&env, split_id, SplitStatus::Expired, &actor)
     }
 
     pub fn get_allocation(env: Env, split_id: u64, participant: Address) -> Result<i128, Error> {
