@@ -132,6 +132,28 @@ pub struct Allocation {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettlementParticipant {
+    pub participant: Address,
+    pub allocated: i128,
+    pub paid: i128,
+    pub outstanding: i128,
+    pub overpaid: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettlementSummary {
+    pub split_id: u64,
+    pub total_allocated: i128,
+    pub total_paid: i128,
+    pub outstanding: i128,
+    pub overpaid: i128,
+    pub complete: bool,
+    pub participants: Vec<SettlementParticipant>,
+}
+
+#[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Admin,
@@ -140,6 +162,8 @@ enum DataKey {
     Split(u64),
     Allocations(u64),
     StatusHistory(u64),
+    Paid(u64, Address),
+    Collected(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
 }
@@ -313,6 +337,71 @@ impl SplitManagerContract {
         transition(&env, split_id, SplitStatus::Expired, &actor)
     }
 
+    /// Record a verified participant contribution. Token movement is delegated
+    /// to the escrow contract; this method is the manager's accounting source
+    /// of truth and can be called only by the payer.
+    pub fn record_contribution(
+        env: Env,
+        split_id: u64,
+        payer: Address,
+        amount: i128,
+    ) -> Result<SettlementSummary, Error> {
+        let split: Split = read(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if !matches!(split.status, SplitStatus::Active | SplitStatus::PartiallyPaid) {
+            return Err(Error::InvalidTransition);
+        }
+        if split.deadline.map(|deadline| env.ledger().timestamp() > deadline).unwrap_or(false) {
+            return Err(Error::InvalidDeadline);
+        }
+        if amount <= 0 || Self::get_allocation(env.clone(), split_id, payer.clone()).is_err() {
+            return Err(Error::InvalidAmount);
+        }
+        payer.require_auth();
+        let key = DataKey::Paid(split_id, payer.clone());
+        let previous: i128 = read(&env, &key).unwrap_or(0);
+        let paid = previous.checked_add(amount).ok_or(Error::InvalidAmount)?;
+        let collected: i128 = read(&env, &DataKey::Collected(split_id)).unwrap_or(0);
+        let next_collected = collected.checked_add(amount).ok_or(Error::InvalidAmount)?;
+        put(&env, &key, &paid);
+        put(&env, &DataKey::Collected(split_id), &next_collected);
+        let next = if next_collected >= split.total_amount {
+            SplitStatus::FullyFunded
+        } else {
+            SplitStatus::PartiallyPaid
+        };
+        if split.status != next {
+            transition(&env, split_id, next, &payer)?;
+        }
+        env.events().publish((Symbol::new(&env, "contribution_recorded"), split_id, payer), amount);
+        Ok(calculate(&env, split_id)?)
+    }
+
+    pub fn get_paid(env: Env, split_id: u64, participant: Address) -> Result<i128, Error> {
+        if read::<Split>(&env, &DataKey::Split(split_id)).is_none() {
+            return Err(Error::SplitNotFound);
+        }
+        Ok(read(&env, &DataKey::Paid(split_id, participant)).unwrap_or(0))
+    }
+
+    /// Calculate allocations, outstanding balances and overpayments from the
+    /// verified contribution ledger without mutating state.
+    pub fn calculate_settlement(env: Env, split_id: u64) -> Result<SettlementSummary, Error> {
+        calculate(&env, split_id)
+    }
+
+    /// Complete a fully funded split. Anyone may submit this operation because
+    /// the manager derives eligibility from immutable allocations and paid data.
+    pub fn settle(env: Env, split_id: u64) -> Result<SettlementSummary, Error> {
+        let split: Split = read(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        let summary = calculate(&env, split_id)?;
+        if !summary.complete || split.status != SplitStatus::FullyFunded {
+            return Err(Error::InvalidTransition);
+        }
+        transition(&env, split_id, SplitStatus::Completed, &split.creator)?;
+        env.events().publish((Symbol::new(&env, "settlement_completed"), split_id), summary.clone());
+        Ok(summary)
+    }
+
     pub fn get_allocation(env: Env, split_id: u64, participant: Address) -> Result<i128, Error> {
         Self::get_allocations(env, split_id)?
             .iter()
@@ -438,7 +527,26 @@ fn init_split(env: &Env, split: &Split, allocations: &Vec<Allocation>) -> Result
     put(env, &key, split);
     put(env, &DataKey::Allocations(split.id), allocations);
     put(env, &DataKey::StatusHistory(split.id), &Vec::<StatusChange>::new(env));
+    put(env, &DataKey::Collected(split.id), &0i128);
     Ok(())
+}
+
+fn calculate(env: &Env, split_id: u64) -> Result<SettlementSummary, Error> {
+    let split: Split = read(env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+    let allocations: Vec<Allocation> = read(env, &DataKey::Allocations(split_id)).ok_or(Error::SplitNotFound)?;
+    let mut participants = Vec::new(env);
+    let mut outstanding = 0i128;
+    let mut overpaid = 0i128;
+    for allocation in allocations.iter() {
+        let paid: i128 = read(env, &DataKey::Paid(split_id, allocation.participant.clone())).unwrap_or(0);
+        let due = allocation.amount.saturating_sub(paid);
+        let excess = paid.saturating_sub(allocation.amount);
+        outstanding = outstanding.saturating_add(due);
+        overpaid = overpaid.saturating_add(excess);
+        participants.push_back(SettlementParticipant { participant: allocation.participant, allocated: allocation.amount, paid, outstanding: due, overpaid: excess });
+    }
+    let total_paid: i128 = read(env, &DataKey::Collected(split_id)).unwrap_or(0);
+    Ok(SettlementSummary { split_id, total_allocated: split.total_amount, total_paid, outstanding, overpaid, complete: outstanding == 0, participants })
 }
 
 fn valid_transition(from: SplitStatus, to: SplitStatus) -> bool {
