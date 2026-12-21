@@ -128,6 +128,8 @@ enum DataKey {
     Asset(Address),
     Split(u64),
     Allocations(u64),
+    AllocationHistory(u64, u32),
+    AllocationVersion(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
 }
@@ -241,6 +243,40 @@ impl SplitManagerContract {
         put(&env, &DataKey::Split(split_id), &split);
         env.events().publish((Symbol::new(&env, "split_cancelled"), split_id, creator), split);
         Ok(())
+    }
+
+    /// Replace allocations while a split is still open. The participant set
+    /// and total remain pinned; prior versions are retained for auditability.
+    pub fn modify_allocations(
+        env: Env,
+        split_id: u64,
+        creator: Address,
+        allocations: Vec<Allocation>,
+    ) -> Result<u32, Error> {
+        let mut split: Split = read(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator { return Err(Error::Unauthorized); }
+        creator.require_auth();
+        if split.status != SplitStatus::Active { return Err(Error::InvalidStatus); }
+        let current: Vec<Allocation> = read(&env, &DataKey::Allocations(split_id)).ok_or(Error::SplitNotFound)?;
+        if allocations.len() != current.len() { return Err(Error::InvalidAllocation); }
+        let mut total: i128 = 0;
+        for old in current.iter() {
+            let replacement = allocations.iter().find(|item| item.participant == old.participant)
+                .ok_or(Error::InvalidAllocation)?;
+            if replacement.amount <= 0 { return Err(Error::InvalidAmount); }
+            total = total.checked_add(replacement.amount).ok_or(Error::InvalidAmount)?;
+        }
+        if total != split.total_amount { return Err(Error::AllocationMismatch); }
+        let version: u32 = read(&env, &DataKey::AllocationVersion(split_id)).unwrap_or(0);
+        put(&env, &DataKey::AllocationHistory(split_id, version + 1), &current);
+        put(&env, &DataKey::AllocationVersion(split_id), &(version + 1));
+        put(&env, &DataKey::Allocations(split_id), &allocations);
+        env.events().publish((Symbol::new(&env, "allocation_modified"), split_id, creator, version + 1), allocations);
+        Ok(version + 1)
+    }
+
+    pub fn get_allocation_version(env: Env, split_id: u64, version: u32) -> Result<Vec<Allocation>, Error> {
+        read(&env, &DataKey::AllocationHistory(split_id, version)).ok_or(Error::SplitNotFound)
     }
 
     /// Every participant's share, in the order the creator listed them.
