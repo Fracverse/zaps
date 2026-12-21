@@ -126,8 +126,11 @@ enum DataKey {
     Asset(Address),
     Split(u64),
     Allocations(u64),
+    Participants(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
+    /// Whether the creator has finalized the allocation configuration.
+    AllocationsFinalized(u64),
 }
 
 #[contract]
@@ -261,6 +264,55 @@ impl SplitManagerContract {
             .get(&DataKey::Admin)
             .ok_or(Error::NotInitialized)
     }
+
+    /// Replace the manually assigned shares for a custom split.  The creator
+    /// must explicitly authorize this operation and the split cannot be
+    /// changed after it has been finalized.
+    pub fn set_custom_allocations(
+        env: Env,
+        split_id: u64,
+        creator: Address,
+        allocations: Vec<Allocation>,
+    ) -> Result<(), Error> {
+        creator.require_auth();
+        let split = Self::get_split(env.clone(), split_id)?;
+        if split.creator != creator || split.method != SplitMethod::Custom {
+            return Err(Error::InvalidAllocation);
+        }
+        if env
+            .storage()
+            .persistent()
+            .get::<_, bool>(&DataKey::AllocationsFinalized(split_id))
+            .unwrap_or(false)
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        validate_allocation_records(&env, &split, &allocations)?;
+        put(&env, &DataKey::Allocations(split_id), &allocations);
+        Ok(())
+    }
+
+    /// Finalize a custom allocation configuration.  Finalization performs the
+    /// conservation check once more so an under- or over-allocated split can
+    /// never proceed to settlement.
+    pub fn finalize_split(env: Env, split_id: u64, creator: Address) -> Result<(), Error> {
+        creator.require_auth();
+        let split = Self::get_split(env.clone(), split_id)?;
+        if split.creator != creator {
+            return Err(Error::InvalidAllocation);
+        }
+        let allocations = Self::get_allocations(env.clone(), split_id)?;
+        validate_allocation_records(&env, &split, &allocations)?;
+        put(&env, &DataKey::AllocationsFinalized(split_id), &true);
+        Ok(())
+    }
+
+    pub fn allocations_finalized(env: Env, split_id: u64) -> bool {
+        env.storage()
+            .persistent()
+            .get(&DataKey::AllocationsFinalized(split_id))
+            .unwrap_or(false)
+    }
 }
 
 // ── Validation ────────────────────────────────────────────────────────────
@@ -321,6 +373,40 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
     Ok(allocations)
 }
 
+fn validate_allocation_records(
+    env: &Env,
+    split: &Split,
+    allocations: &Vec<Allocation>,
+) -> Result<(), Error> {
+    if allocations.len() != split.participant_count {
+        return Err(Error::InvalidAllocation);
+    }
+    let mut total = 0i128;
+    let mut seen: Map<Address, bool> = Map::new(env);
+    for allocation in allocations.iter() {
+        if !split_participant(env, split.id, &allocation.participant)
+            || allocation.amount <= 0
+            || seen.contains_key(allocation.participant.clone())
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        seen.set(allocation.participant, true);
+        total = total
+            .checked_add(allocation.amount)
+            .ok_or(Error::InvalidAmount)?;
+    }
+    if total != split.total_amount {
+        return Err(Error::AllocationMismatch);
+    }
+    Ok(())
+}
+
+fn split_participant(env: &Env, split_id: u64, participant: &Address) -> bool {
+    read::<Vec<Address>>(env, &DataKey::Participants(split_id))
+        .map(|participants| participants.iter().any(|p| p == *participant))
+        .unwrap_or(false)
+}
+
 /// Divide `total` equally in steps of `ROUNDING_UNIT`. Leftover units go one
 /// each to the earliest participants, and anything smaller than a unit goes to
 /// the first, so the shares always add up to `total`.
@@ -354,6 +440,11 @@ fn init_split(env: &Env, split: &Split, allocations: &Vec<Allocation>) -> Result
     }
     put(env, &key, split);
     put(env, &DataKey::Allocations(split.id), allocations);
+    let mut participants = Vec::new(env);
+    for allocation in allocations.iter() {
+        participants.push_back(allocation.participant.clone());
+    }
+    put(env, &DataKey::Participants(split.id), &participants);
     Ok(())
 }
 
