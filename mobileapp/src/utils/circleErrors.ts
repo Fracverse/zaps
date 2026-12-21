@@ -59,6 +59,10 @@ const KNOWN_CODE_MESSAGES: Record<string, string> = {
   share_link_expired: "This link has expired. Ask for a new one.",
   denied_expired: "This request has expired.",
   insufficient_permission: "You don't have permission to do this.",
+  invalid_invitee:
+    "That user can't be invited. Check the details and try again.",
+  invitee_required: "Choose a user to invite.",
+  cannot_invite_self: "You can't invite yourself to your own circle.",
 };
 
 const NETWORK_MESSAGE =

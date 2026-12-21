@@ -449,6 +449,27 @@ function CirclePreviewScreen() {
               <Text style={styles.actionButtonText}>Payouts</Text>
             </TouchableOpacity>
 
+            {(circle.role === "ADMIN" || circle.role === "MODERATOR") && (
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Invite members"
+                onPress={() =>
+                  router.push(
+                    `/circles/${encodeURIComponent(circleId)}/invite`
+                  )
+                }
+                style={styles.actionButton}
+              >
+                <Ionicons
+                  name="mail-outline"
+                  size={20}
+                  color={COLORS.primary}
+                  accessibilityHidden={true}
+                />
+                <Text style={styles.actionButtonText}>Invite</Text>
+              </TouchableOpacity>
+            )}
+
             {circle.role === "ADMIN" && (
               <>
                 <TouchableOpacity
