@@ -312,6 +312,24 @@ impl SplitManagerContract {
         env.storage()
             .persistent()
             .set(&DataKey::Paid(split_id, payer.clone()), &new_paid);
+        let collected: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Collected(split_id))
+            .unwrap_or(0);
+        let new_collected = collected.checked_add(amount).ok_or(Error::Overflow)?;
+        if new_collected > split.total_amount {
+            return Err(Error::InvalidContribution);
+        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::Collected(split_id), &new_collected);
+        if new_collected == split.total_amount {
+            split.status = SplitStatus::Funded;
+            env.storage()
+                .persistent()
+                .set(&DataKey::Split(split_id), &split);
+        }
         env.events().publish(
             (Symbol::new(&env, "contribution_made"), split_id, payer),
             amount,
@@ -333,6 +351,20 @@ impl SplitManagerContract {
         allocation
             .checked_sub(Self::paid(env, split_id, participant))
             .ok_or(Error::Overflow)
+    }
+
+    /// Total amount contributed to a split across all participants.
+    pub fn collected(env: Env, split_id: u64) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Collected(split_id))
+            .unwrap_or(0)
+    }
+
+    /// Whether every allocation has been contributed.
+    pub fn is_funded(env: Env, split_id: u64) -> Result<bool, Error> {
+        let split = Self::get_split(env.clone(), split_id)?;
+        Ok(Self::collected(env, split_id) == split.total_amount)
     }
 }
 
