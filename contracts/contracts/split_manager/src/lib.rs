@@ -294,6 +294,60 @@ impl SplitManagerContract {
         Ok(())
     }
 
+    /// Configure the number of participant approvals required for an
+    /// operation. A zero threshold disables multi-party approval.
+    pub fn set_approval_threshold(env: Env, split_id: u64, creator: Address, operation: Symbol, required: u32) -> Result<(), Error> {
+        creator.require_auth();
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator || required > split.participant_count { return Err(Error::InvalidApprovalThreshold); }
+        put(&env, &DataKey::ApprovalThreshold(split_id, operation), &required);
+        env.events().publish((Symbol::new(&env, "approval_configured"), split_id, operation), required);
+        Ok(())
+    }
+
+    /// Cast one approval for a configured operation. Only listed participants
+    /// may approve, and each participant can approve once.
+    pub fn approve(env: Env, split_id: u64, operation: Symbol, approver: Address) -> Result<ApprovalProgress, Error> {
+        approver.require_auth();
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        Self::get_allocation(env.clone(), split_id, approver.clone())?;
+        let required = read::<u32>(&env, &DataKey::ApprovalThreshold(split_id, operation.clone())).unwrap_or(0);
+        if required == 0 { return Err(Error::ApprovalRequired); }
+        let key = DataKey::Approval(split_id, operation.clone(), approver.clone());
+        if env.storage().persistent().has(&key) { return Err(Error::AlreadyApproved); }
+        put(&env, &key, &true);
+        let count_key = DataKey::ApprovalCount(split_id, operation.clone());
+        let approvals = read::<u32>(&env, &count_key).unwrap_or(0) + 1;
+        put(&env, &count_key, &approvals);
+        env.events().publish((Symbol::new(&env, "approval_received"), split_id, operation, approver), approvals);
+        Ok(ApprovalProgress { split_id, operation, approvals, required })
+    }
+
+    pub fn approval_progress(env: Env, split_id: u64, operation: Symbol) -> Result<ApprovalProgress, Error> {
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        let required = read::<u32>(&env, &DataKey::ApprovalThreshold(split_id, operation.clone())).unwrap_or(0);
+        let approvals = read::<u32>(&env, &DataKey::ApprovalCount(split_id, operation.clone())).unwrap_or(0);
+        Ok(ApprovalProgress { split_id: split.id, operation, approvals, required })
+    }
+
+    /// Update allocations while preserving the total. Once contributions have
+    /// started, the configured participant approvals are required.
+    pub fn update_allocations(env: Env, split_id: u64, creator: Address, allocations: Vec<Allocation>) -> Result<(), Error> {
+        creator.require_auth();
+        let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
+        if split.creator != creator || split.status != SplitStatus::Active { return Err(Error::Unauthorized); }
+        if split.collected > 0 {
+            let operation = Symbol::new(&env, "allocation_update");
+            let required = read::<u32>(&env, &DataKey::ApprovalThreshold(split_id, operation.clone())).unwrap_or(0);
+            let approvals = read::<u32>(&env, &DataKey::ApprovalCount(split_id, operation)).unwrap_or(0);
+            if required == 0 || approvals < required { return Err(Error::ApprovalRequired); }
+        }
+        validate_replacement(&env, &split, &allocations)?;
+        put(&env, &DataKey::Allocations(split_id), &allocations);
+        env.events().publish((Symbol::new(&env, "allocation_updated"), split_id, creator), allocations);
+        Ok(())
+    }
+
     // ── Queries ───────────────────────────────────────────────────────────
 
     pub fn get_split(env: Env, split_id: u64) -> Result<Split, Error> {
@@ -394,6 +448,20 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
         return Err(Error::AllocationMismatch);
     }
     Ok(allocations)
+}
+
+fn validate_replacement(env: &Env, split: &Split, allocations: &Vec<Allocation>) -> Result<(), Error> {
+    if allocations.len() != split.participant_count { return Err(Error::InvalidAllocation); }
+    let mut total = 0i128;
+    let original = read::<Vec<Allocation>>(env, &DataKey::Allocations(split.id)).ok_or(Error::SplitNotFound)?;
+    for replacement in allocations.iter() {
+        if replacement.amount <= 0 || !original.iter().any(|item| item.participant == replacement.participant) {
+            return Err(Error::InvalidAllocation);
+        }
+        total = total.checked_add(replacement.amount).ok_or(Error::InvalidAmount)?;
+    }
+    if total != split.total_amount { return Err(Error::AllocationMismatch); }
+    Ok(())
 }
 
 /// Divide `total` equally in steps of `ROUNDING_UNIT`. Leftover units go one
