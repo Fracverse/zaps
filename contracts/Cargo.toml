@@ -4,6 +4,7 @@ members = [
     "contracts/circles",
     "contracts/circle",
     "contracts/circle_factory",
+    "contracts/split_manager",
 ]
 
 [profile.release]

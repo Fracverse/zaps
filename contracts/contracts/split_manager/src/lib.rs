@@ -51,6 +51,11 @@ pub enum Error {
     DuplicateSplit = 11,
     SplitNotFound = 12,
     ParticipantNotFound = 13,
+    InvalidContribution = 14,
+    SplitNotActive = 15,
+    DeadlinePassed = 16,
+    TransferFailed = 17,
+    Overflow = 18,
 }
 
 #[contracttype]
@@ -128,6 +133,8 @@ enum DataKey {
     Allocations(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
+    Paid(u64, Address),
+    Collected(u64),
 }
 
 #[contract]
@@ -260,6 +267,46 @@ impl SplitManagerContract {
             .instance()
             .get(&DataKey::Admin)
             .ok_or(Error::NotInitialized)
+    }
+
+    /// Contribute the participant's assigned amount to a split.
+    ///
+    /// The payer authorizes both this call and the nested token transfer. No
+    /// accounting is written until the transfer succeeds.
+    pub fn contribute(
+        env: Env,
+        split_id: u64,
+        payer: Address,
+        amount: i128,
+    ) -> Result<(), Error> {
+        payer.require_auth();
+        let split = Self::get_split(env.clone(), split_id)?;
+        if split.status != SplitStatus::Active {
+            return Err(Error::SplitNotActive);
+        }
+        if let Some(deadline) = split.deadline {
+            if env.ledger().timestamp() > deadline {
+                return Err(Error::DeadlinePassed);
+            }
+        }
+        if amount <= 0 {
+            return Err(Error::InvalidContribution);
+        }
+        let allocation = Self::get_allocation(env.clone(), split_id, payer.clone())?;
+        if amount != allocation {
+            return Err(Error::InvalidContribution);
+        }
+
+        let token_client = token::Client::new(&env, &split.asset);
+        match token_client.try_transfer(&payer, &env.current_contract_address(), &amount) {
+            Ok(Ok(())) => {}
+            _ => return Err(Error::TransferFailed),
+        }
+        env.events().publish(
+            (Symbol::new(&env, "contribution_made"), split_id, payer),
+            amount,
+        );
+        Ok(())
     }
 }
 
