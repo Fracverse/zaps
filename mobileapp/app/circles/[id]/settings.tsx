@@ -18,6 +18,7 @@ import {
   updateCircleSettings,
 } from "../../../src/services/circleService";
 import type { CircleVisibility } from "../../../src/types/circle";
+import { circleErrorMessage } from "../../../src/utils/circleErrors";
 
 export default function CircleSettingsScreen() {
   const router = useRouter();
@@ -70,7 +71,7 @@ export default function CircleSettingsScreen() {
       } catch (err) {
         if (active) {
           setError(
-            err instanceof Error ? err.message : "Unable to load settings."
+            circleErrorMessage(err, "circle settings")
           );
         }
       } finally {
@@ -114,7 +115,7 @@ export default function CircleSettingsScreen() {
       setSuccess("Circle settings updated and recorded in the activity feed.");
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Failed to update settings."
+        circleErrorMessage(err, "circle settings")
       );
     } finally {
       setSaving(false);
