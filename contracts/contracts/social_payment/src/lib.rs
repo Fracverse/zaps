@@ -52,6 +52,15 @@ pub enum Visibility {
 #[derive(Clone)]
 pub enum DataKey {
     PaymentRequest(u64),
+    SplitDetails(u64),
+    ParticipantInfo(u64, Address),
+    IndividualAllocations(u64),
+    ContributionHistory(u64),
+    OutstandingBalances(u64),
+    SettlementStatus(u64),
+    EscrowBalances(u64),
+    RefundRecords(u64),
+    ExpirationStatus(u64),
 }
 
 /// SC-041: Emitted for every executed payment. Carries both the raw
@@ -129,6 +138,106 @@ pub struct PaymentRequest {
     pub memo: String,
     pub status: PaymentRequestStatus,
     pub created_ledger: u32,
+}
+
+/// Lifecycle state of a split payment.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SplitStatus {
+    Active = 0,
+    Settled = 1,
+    Cancelled = 2,
+    Expired = 3,
+}
+
+/// Core details for a split payment.
+///
+/// `expires_at` is the ledger sequence at which the split expires. A split
+/// with no expiration is represented by `expires_at == 0`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitDetails {
+    pub split_id: u64,
+    pub creator: Address,
+    pub token: Address,
+    pub total_amount: i128,
+    pub status: SplitStatus,
+    pub created_ledger: u32,
+    pub expires_at: u32,
+}
+
+/// Participant state for a single split payment.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParticipantInfo {
+    pub participant: Address,
+    pub allocation: i128,
+    pub contributed: i128,
+    pub outstanding: i128,
+    pub settled: bool,
+}
+
+/// An individual participant's allocation within a split.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndividualAllocation {
+    pub participant: Address,
+    pub amount: i128,
+}
+
+/// A single contribution made toward a split payment.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContributionRecord {
+    pub participant: Address,
+    pub amount: i128,
+    pub ledger: u32,
+}
+
+/// An outstanding balance owed by one participant.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutstandingBalance {
+    pub participant: Address,
+    pub amount: i128,
+}
+
+/// Aggregate settlement status for a split payment.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettlementStatus {
+    pub split_id: u64,
+    pub is_settled: bool,
+    pub settled_ledger: Option<u32>,
+}
+
+/// Escrow balance held for a specific token.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscrowBalance {
+    pub token: Address,
+    pub amount: i128,
+}
+
+/// A refund issued for a split payment.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RefundRecord {
+    pub participant: Address,
+    pub amount: i128,
+    pub ledger: u32,
+}
+
+/// Expiration metadata for a split payment.
+///
+/// `is_expired` is calculated from `expires_at` on every query; the stored
+/// value is never updated by a read.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExpirationStatus {
+    pub split_id: u64,
+    pub expires_at: u32,
+    pub is_expired: bool,
 }
 
 /// Emitted when a payment request/invoice is created for indexers to pick up.
@@ -378,6 +487,136 @@ impl SocialPaymentContract {
             .persistent()
             .get(&DataKey::PaymentRequest(id))
             .expect("payment request not found")
+    }
+
+    // ── Split payment read-only queries ─────────────────────────────────────
+
+    /// Retrieve core split details. Returns `None` when the split does not exist.
+    pub fn get_split_details(env: Env, split_id: u64) -> Option<SplitDetails> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::SplitDetails(split_id))
+    }
+
+    /// Retrieve information for one participant. Returns `None` when either the
+    /// split or participant record does not exist.
+    pub fn get_participant_info(
+        env: Env,
+        split_id: u64,
+        participant: Address,
+    ) -> Option<ParticipantInfo> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ParticipantInfo(split_id, participant))
+    }
+
+    /// Retrieve all individual allocations for a split.
+    pub fn get_individual_allocations(
+        env: Env,
+        split_id: u64,
+    ) -> Option<Vec<IndividualAllocation>> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::IndividualAllocations(split_id))
+    }
+
+    /// Retrieve one participant's allocation.
+    pub fn get_individual_allocation(
+        env: Env,
+        split_id: u64,
+        participant: Address,
+    ) -> Option<IndividualAllocation> {
+        let allocations: Vec<IndividualAllocation> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::IndividualAllocations(split_id))?;
+
+        for allocation in allocations.iter() {
+            if allocation.participant == participant {
+                return Some(allocation);
+            }
+        }
+        None
+    }
+
+    /// Retrieve the ordered contribution history for a split.
+    pub fn get_contribution_history(env: Env, split_id: u64) -> Option<Vec<ContributionRecord>> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ContributionHistory(split_id))
+    }
+
+    /// Retrieve all outstanding balances for a split.
+    pub fn get_outstanding_balances(env: Env, split_id: u64) -> Option<Vec<OutstandingBalance>> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::OutstandingBalances(split_id))
+    }
+
+    /// Retrieve one participant's outstanding balance.
+    pub fn get_outstanding_balance(
+        env: Env,
+        split_id: u64,
+        participant: Address,
+    ) -> Option<OutstandingBalance> {
+        let balances: Vec<OutstandingBalance> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::OutstandingBalances(split_id))?;
+
+        for balance in balances.iter() {
+            if balance.participant == participant {
+                return Some(balance);
+            }
+        }
+        None
+    }
+
+    /// Retrieve aggregate settlement status for a split.
+    pub fn get_settlement_status(env: Env, split_id: u64) -> Option<SettlementStatus> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::SettlementStatus(split_id))
+    }
+
+    /// Retrieve all escrow balances for a split.
+    pub fn get_escrow_balances(env: Env, split_id: u64) -> Option<Vec<EscrowBalance>> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::EscrowBalances(split_id))
+    }
+
+    /// Retrieve the escrow balance held for one token.
+    pub fn get_escrow_balance(env: Env, split_id: u64, token: Address) -> Option<EscrowBalance> {
+        let balances: Vec<EscrowBalance> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::EscrowBalances(split_id))?;
+
+        for balance in balances.iter() {
+            if balance.token == token {
+                return Some(balance);
+            }
+        }
+        None
+    }
+
+    /// Retrieve all refund records for a split.
+    pub fn get_refund_records(env: Env, split_id: u64) -> Option<Vec<RefundRecord>> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::RefundRecords(split_id))
+    }
+
+    /// Retrieve expiration metadata. The returned `is_expired` value is
+    /// calculated from the current ledger without modifying stored state.
+    pub fn get_expiration_status(env: Env, split_id: u64) -> Option<ExpirationStatus> {
+        let mut status: ExpirationStatus = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ExpirationStatus(split_id))?;
+        status.is_expired = status.expires_at != 0 && env.ledger().sequence() >= status.expires_at;
+        Some(status)
     }
 
     // ── Payment methods ───────────────────────────────────────────────────────
@@ -1517,5 +1756,206 @@ mod tests {
             &String::from_str(&env, "nope"),
         );
         assert!(res.is_err(), "self payment requests must be rejected");
+    }
+
+    #[test]
+    fn test_split_payment_queries_return_stored_records() {
+        let (env, client, _admin, _treasury, _sender, _receiver) = setup();
+        let contract_id = client.address.clone();
+        let participant = Address::generate(&env);
+        let token = Address::generate(&env);
+        let split_id = 7u64;
+
+        let details = SplitDetails {
+            split_id,
+            creator: Address::generate(&env),
+            token: token.clone(),
+            total_amount: 1_000,
+            status: SplitStatus::Active,
+            created_ledger: 10,
+            expires_at: 100,
+        };
+        let participant_info = ParticipantInfo {
+            participant: participant.clone(),
+            allocation: 400,
+            contributed: 300,
+            outstanding: 100,
+            settled: false,
+        };
+        let allocations = vec![
+            &env,
+            IndividualAllocation {
+                participant: participant.clone(),
+                amount: 400,
+            },
+        ];
+        let allocation = IndividualAllocation {
+            participant: participant.clone(),
+            amount: 400,
+        };
+        let contributions = vec![
+            &env,
+            ContributionRecord {
+                participant: participant.clone(),
+                amount: 300,
+                ledger: 20,
+            },
+        ];
+        let balances = vec![
+            &env,
+            OutstandingBalance {
+                participant: participant.clone(),
+                amount: 100,
+            },
+        ];
+        let balance = OutstandingBalance {
+            participant: participant.clone(),
+            amount: 100,
+        };
+        let settlement = SettlementStatus {
+            split_id,
+            is_settled: false,
+            settled_ledger: None,
+        };
+        let escrow = vec![
+            &env,
+            EscrowBalance {
+                token: token.clone(),
+                amount: 300,
+            },
+        ];
+        let escrow_balance = EscrowBalance {
+            token: token.clone(),
+            amount: 300,
+        };
+        let refunds = vec![
+            &env,
+            RefundRecord {
+                participant: participant.clone(),
+                amount: 50,
+                ledger: 30,
+            },
+        ];
+
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::SplitDetails(split_id), &details);
+            env.storage().persistent().set(
+                &DataKey::ParticipantInfo(split_id, participant.clone()),
+                &participant_info,
+            );
+            env.storage()
+                .persistent()
+                .set(&DataKey::IndividualAllocations(split_id), &allocations);
+            env.storage()
+                .persistent()
+                .set(&DataKey::ContributionHistory(split_id), &contributions);
+            env.storage()
+                .persistent()
+                .set(&DataKey::OutstandingBalances(split_id), &balances);
+            env.storage()
+                .persistent()
+                .set(&DataKey::SettlementStatus(split_id), &settlement);
+            env.storage()
+                .persistent()
+                .set(&DataKey::EscrowBalances(split_id), &escrow);
+            env.storage()
+                .persistent()
+                .set(&DataKey::RefundRecords(split_id), &refunds);
+        });
+
+        assert_eq!(client.get_split_details(&split_id), Some(details));
+        assert_eq!(
+            client.get_participant_info(&split_id, &participant),
+            Some(participant_info)
+        );
+        assert_eq!(
+            client.get_individual_allocations(&split_id),
+            Some(allocations.clone())
+        );
+        assert_eq!(
+            client.get_individual_allocation(&split_id, &participant),
+            Some(allocation)
+        );
+        assert_eq!(
+            client.get_contribution_history(&split_id),
+            Some(contributions)
+        );
+        assert_eq!(
+            client.get_outstanding_balances(&split_id),
+            Some(balances.clone())
+        );
+        assert_eq!(
+            client.get_outstanding_balance(&split_id, &participant),
+            Some(balance)
+        );
+        assert_eq!(client.get_settlement_status(&split_id), Some(settlement));
+        assert_eq!(client.get_escrow_balances(&split_id), Some(escrow.clone()));
+        assert_eq!(
+            client.get_escrow_balance(&split_id, &token),
+            Some(escrow_balance)
+        );
+        assert_eq!(client.get_refund_records(&split_id), Some(refunds));
+    }
+
+    #[test]
+    fn test_split_payment_queries_return_none_for_missing_records() {
+        let (_env, client, _admin, _treasury, _sender, _receiver) = setup();
+        let participant = Address::generate(&_env);
+        let token = Address::generate(&_env);
+
+        assert_eq!(client.get_split_details(&99), None);
+        assert_eq!(client.get_participant_info(&99, &participant), None);
+        assert_eq!(client.get_individual_allocations(&99), None);
+        assert_eq!(client.get_individual_allocation(&99, &participant), None);
+        assert_eq!(client.get_contribution_history(&99), None);
+        assert_eq!(client.get_outstanding_balances(&99), None);
+        assert_eq!(client.get_outstanding_balance(&99, &participant), None);
+        assert_eq!(client.get_settlement_status(&99), None);
+        assert_eq!(client.get_escrow_balances(&99), None);
+        assert_eq!(client.get_escrow_balance(&99, &token), None);
+        assert_eq!(client.get_refund_records(&99), None);
+        assert_eq!(client.get_expiration_status(&99), None);
+    }
+
+    #[test]
+    fn test_expiration_query_calculates_without_modifying_stored_state() {
+        let (env, client, _admin, _treasury, _sender, _receiver) = setup();
+        let contract_id = client.address.clone();
+        let split_id = 8u64;
+        let stored_status = ExpirationStatus {
+            split_id,
+            expires_at: 50,
+            is_expired: false,
+        };
+
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::ExpirationStatus(split_id), &stored_status);
+        });
+        env.ledger().set(soroban_sdk::testutils::LedgerInfo {
+            sequence_number: 51,
+            timestamp: 12345,
+            protocol_version: 20,
+            network_id: [0; 32],
+            base_reserve: 0,
+            min_temp_entry_ttl: 100,
+            min_persistent_entry_ttl: 1000,
+            max_entry_ttl: 2000000,
+        });
+
+        let returned = client.get_expiration_status(&split_id).unwrap();
+        assert!(returned.is_expired);
+
+        env.as_contract(&contract_id, || {
+            let unchanged: ExpirationStatus = env
+                .storage()
+                .persistent()
+                .get(&DataKey::ExpirationStatus(split_id))
+                .unwrap();
+            assert!(!unchanged.is_expired);
+        });
     }
 }
