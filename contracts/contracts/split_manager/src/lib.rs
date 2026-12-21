@@ -131,6 +131,42 @@ pub struct Allocation {
     pub amount: i128,
 }
 
+/// A line item in an itemized bill.  The item total is quantity multiplied by
+/// unit price; participants share that total equally, with remainder units
+/// assigned in participant order.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BillItem {
+    pub item_id: u32,
+    pub quantity: u32,
+    pub unit_price: i128,
+    pub participants: Vec<Address>,
+}
+
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChargeMethod { Equal = 0, Proportional = 1 }
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdditionalCharge {
+    pub label: Symbol,
+    pub amount: i128,
+    pub method: ChargeMethod,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContributionRecord {
+    pub id: u64,
+    pub split_id: u64,
+    pub contributor: Address,
+    pub asset: Address,
+    pub amount: i128,
+    pub timestamp: u64,
+    pub ledger: u32,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SettlementParticipant {
@@ -166,6 +202,10 @@ enum DataKey {
     Collected(u64),
     /// (creator, reference) -> split id
     Reference(Address, BytesN<32>),
+    Paid(u64, Address),
+    Collected(u64),
+    ContributionCount,
+    Contribution(u64),
 }
 
 #[contract]
@@ -424,7 +464,17 @@ impl SplitManagerContract {
     }
 
     pub fn is_asset_supported(env: Env, asset: Address) -> bool {
-        env.storage().persistent().has(&DataKey::Asset(asset))
+        env.storage().persistent().has(&DataKey::Asset(asset.clone()))
+            && matches!(token::Client::new(&env, &asset).try_decimals(), Ok(Ok(ASSET_DECIMALS)))
+    }
+
+    /// Validate both allow-list membership and Stellar's canonical seven
+    /// decimal precision before a split is processed.
+    pub fn validate_asset(env: Env, asset: Address) -> Result<(), Error> {
+        if !Self::is_asset_supported(env, asset) {
+            return Err(Error::UnsupportedAsset);
+        }
+        Ok(())
     }
 
     pub fn get_admin(env: Env) -> Result<Address, Error> {
@@ -432,6 +482,135 @@ impl SplitManagerContract {
             .instance()
             .get(&DataKey::Admin)
             .ok_or(Error::NotInitialized)
+    }
+
+    /// Contribute the participant's assigned amount to a split.
+    ///
+    /// The payer authorizes both this call and the nested token transfer. No
+    /// accounting is written until the transfer succeeds.
+    pub fn contribute(
+        env: Env,
+        split_id: u64,
+        payer: Address,
+        amount: i128,
+    ) -> Result<(), Error> {
+        payer.require_auth();
+        let mut split = Self::get_split(env.clone(), split_id)?;
+        if split.status != SplitStatus::Active {
+            return Err(Error::SplitNotActive);
+        }
+        if let Some(deadline) = split.deadline {
+            if env.ledger().timestamp() > deadline {
+                return Err(Error::DeadlinePassed);
+            }
+        }
+        if amount <= 0 {
+            return Err(Error::InvalidContribution);
+        }
+        let allocation = Self::get_allocation(env.clone(), split_id, payer.clone())?;
+        let paid: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Paid(split_id, payer.clone()))
+            .unwrap_or(0);
+        let outstanding = allocation.checked_sub(paid).ok_or(Error::Overflow)?;
+        if amount > outstanding {
+            return Err(Error::InvalidContribution);
+        }
+
+        let token_client = token::Client::new(&env, &split.asset);
+        match token_client.try_transfer(&payer, &env.current_contract_address(), &amount) {
+            Ok(Ok(())) => {}
+            _ => return Err(Error::TransferFailed),
+        }
+        let new_paid = paid.checked_add(amount).ok_or(Error::Overflow)?;
+        env.storage()
+            .persistent()
+            .set(&DataKey::Paid(split_id, payer.clone()), &new_paid);
+        let collected: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Collected(split_id))
+            .unwrap_or(0);
+        let new_collected = collected.checked_add(amount).ok_or(Error::Overflow)?;
+        if new_collected > split.total_amount {
+            return Err(Error::InvalidContribution);
+        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::Collected(split_id), &new_collected);
+        if new_collected == split.total_amount {
+            split.status = SplitStatus::Funded;
+            env.storage()
+                .persistent()
+                .set(&DataKey::Split(split_id), &split);
+        }
+        let id = env
+            .storage()
+            .instance()
+            .get(&DataKey::ContributionCount)
+            .unwrap_or(0u64)
+            .checked_add(1)
+            .ok_or(Error::Overflow)?;
+        let record = ContributionRecord {
+            id,
+            split_id,
+            contributor: payer.clone(),
+            asset: split.asset.clone(),
+            amount,
+            timestamp: env.ledger().timestamp(),
+            ledger: env.ledger().sequence(),
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::Contribution(id), &record);
+        env.storage().instance().set(&DataKey::ContributionCount, &id);
+        env.events().publish(
+            (Symbol::new(&env, "contribution_made"), split_id, payer),
+            record,
+        );
+        Ok(())
+    }
+
+    /// Amount already contributed by a participant for a split.
+    pub fn paid(env: Env, split_id: u64, participant: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Paid(split_id, participant))
+            .unwrap_or(0)
+    }
+
+    /// Amount still owed by a participant for a split.
+    pub fn outstanding(env: Env, split_id: u64, participant: Address) -> Result<i128, Error> {
+        let allocation = Self::get_allocation(env.clone(), split_id, participant.clone())?;
+        allocation
+            .checked_sub(Self::paid(env, split_id, participant))
+            .ok_or(Error::Overflow)
+    }
+
+    /// Total amount contributed to a split across all participants.
+    pub fn collected(env: Env, split_id: u64) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Collected(split_id))
+            .unwrap_or(0)
+    }
+
+    /// Whether every allocation has been contributed.
+    pub fn is_funded(env: Env, split_id: u64) -> Result<bool, Error> {
+        let split = Self::get_split(env.clone(), split_id)?;
+        Ok(Self::collected(env, split_id) == split.total_amount)
+    }
+
+    pub fn get_contribution(env: Env, id: u64) -> Option<ContributionRecord> {
+        env.storage().persistent().get(&DataKey::Contribution(id))
+    }
+
+    pub fn contribution_count(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContributionCount)
+            .unwrap_or(0)
     }
 }
 
@@ -447,10 +626,7 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
             return Err(Error::InvalidDeadline);
         }
     }
-    let asset: Option<bool> = read(env, &DataKey::Asset(params.asset.clone()));
-    if asset.is_none() {
-        return Err(Error::UnsupportedAsset);
-    }
+    SplitManagerContract::validate_asset(env.clone(), params.asset.clone())?;
 
     let count = params.participants.len();
     if count == 0 || count > MAX_PARTICIPANTS {
@@ -491,6 +667,73 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
         return Err(Error::AllocationMismatch);
     }
     Ok(allocations)
+}
+
+fn validate_allocation_records(
+    env: &Env,
+    split: &Split,
+    allocations: &Vec<Allocation>,
+) -> Result<(), Error> {
+    if allocations.len() != split.participant_count {
+        return Err(Error::InvalidAllocation);
+    }
+    let mut total = 0i128;
+    let mut seen: Map<Address, bool> = Map::new(env);
+    for allocation in allocations.iter() {
+        if !split_participant(env, split.id, &allocation.participant)
+            || allocation.amount <= 0
+            || seen.contains_key(allocation.participant.clone())
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        seen.set(allocation.participant, true);
+        total = total
+            .checked_add(allocation.amount)
+            .ok_or(Error::InvalidAmount)?;
+    }
+    if total != split.total_amount {
+        return Err(Error::AllocationMismatch);
+    }
+    Ok(())
+}
+
+fn split_participant(env: &Env, split_id: u64, participant: &Address) -> bool {
+    read::<Vec<Address>>(env, &DataKey::Participants(split_id))
+        .map(|participants| participants.iter().any(|p| p == *participant))
+        .unwrap_or(false)
+}
+
+fn add_equal_charge(allocations: &mut Vec<Allocation>, amount: i128) {
+    let count = allocations.len() as i128;
+    let base = amount / count;
+    let remainder = amount % count;
+    for (index, mut allocation) in allocations.iter().enumerate() {
+        allocation.amount += base + if (index as i128) < remainder { 1 } else { 0 };
+        allocations.set(index as u32, allocation);
+    }
+}
+
+fn add_proportional_charge(
+    allocations: &mut Vec<Allocation>,
+    base: &Vec<Allocation>,
+    amount: i128,
+) -> Result<(), Error> {
+    let total: i128 = base.iter().map(|a| a.amount).sum();
+    if total <= 0 { return Err(Error::InvalidAllocation); }
+    let mut assigned = 0i128;
+    for (index, (allocation, original)) in allocations.iter().zip(base.iter()).enumerate() {
+        let share = amount.checked_mul(original.amount).ok_or(Error::InvalidAmount)? / total;
+        assigned += share;
+        let mut updated = allocation;
+        updated.amount += share;
+        allocations.set(index as u32, updated);
+    }
+    let remainder = amount - assigned;
+    if remainder > 0 {
+        let first = allocations.get(0).ok_or(Error::InvalidAllocation)?;
+        allocations.set(0, Allocation { participant: first.participant, amount: first.amount + remainder });
+    }
+    Ok(())
 }
 
 /// Divide `total` equally in steps of `ROUNDING_UNIT`. Leftover units go one
