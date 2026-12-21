@@ -1560,6 +1560,12 @@ pub async fn join_circle(
                 serde_json::json!({ "role": "member" }),
             )
             .await;
+            state.hub.publish(
+                id,
+                "member.joined",
+                serde_json::json!({ "circle_id": id, "member": auth.address }),
+                false,
+            );
             (
                 StatusCode::OK,
                 Json(serde_json::json!({
@@ -3081,11 +3087,24 @@ pub async fn add_reaction(
     )
     .await
     {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "status": "ok", "emoji": req.emoji })),
-        )
-            .into_response(),
+        Ok(()) => {
+            state.hub.publish(
+                circle_id,
+                "reaction.changed",
+                serde_json::json!({
+                    "circle_id": circle_id,
+                    "activity_id": activity_id,
+                    "member": auth.address,
+                    "emoji": req.emoji,
+                }),
+                false,
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "ok", "emoji": req.emoji })),
+            )
+                .into_response()
+        }
         Err("invalid_emoji") => err("invalid_emoji").into_response(),
         Err(_) => internal().into_response(),
     }
