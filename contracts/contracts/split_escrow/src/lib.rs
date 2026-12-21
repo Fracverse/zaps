@@ -114,6 +114,14 @@ impl SplitEscrowContract {
         if read::<EscrowAccount>(&env, &DataKey::Account(split_id)).is_none() { return Err(Error::EscrowNotFound); }
         Ok(read(&env, &DataKey::Deposit(split_id, payer)).unwrap_or(0))
     }
+
+    /// Returns whether the payer's deposit has already been returned. Keeping
+    /// this marker separate from the account balance makes refunds idempotent
+    /// even when several callers race to trigger one.
+    pub fn is_refunded(env: Env, split_id: u64, payer: Address) -> Result<bool, Error> {
+        if read::<EscrowAccount>(&env, &DataKey::Account(split_id)).is_none() { return Err(Error::EscrowNotFound); }
+        Ok(read(&env, &DataKey::Refunded(split_id, payer)).unwrap_or(false))
+    }
 }
 
 fn require_manager(env: &Env) -> Result<Address, Error> {
