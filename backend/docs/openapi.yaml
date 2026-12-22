@@ -6,6 +6,150 @@ info:
     API for splitting bills among participants. Supports equal, custom,
     itemized, and charges-based splitting engines.
 paths:
+  /api/splits:
+    post:
+      summary: Create a split payment
+      operationId: createSplitPayment
+      tags:
+        - Split Payments
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Optional unique key used to replay a successful create request.
+          schema:
+            type: string
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSplitRequest'
+      responses:
+        '200':
+          description: Created split payment
+        '400':
+          description: Invalid split payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Duplicate request or conflicting idempotency key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/splits/{id}/pay:
+    post:
+      summary: Initiate a participant payment
+      operationId: initiateSplitPayment
+      tags:
+        - Split Payments
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitiateSplitPaymentRequest'
+      responses:
+        '201':
+          description: Pending installment created
+        '409':
+          description: Duplicate payment initiation
+  /api/splits/{id}/stellar-tx/{tx_hash}/verify:
+    post:
+      summary: Verify a submitted Stellar transaction
+      operationId: verifySplitStellarTransaction
+      tags:
+        - Split Payments
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: tx_hash
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifySplitTransactionRequest'
+      responses:
+        '200':
+          description: Existing or newly created verification record
+        '409':
+          description: Verification already processed
+  /api/splits/{id}/shares/{share_id}/refund:
+    post:
+      summary: Request a split payment refund
+      operationId: requestSplitRefund
+      tags:
+        - Split Payments
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: share_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestSplitRefund'
+      responses:
+        '201':
+          description: Refund request created
+        '409':
+          description: Duplicate refund
   /bills/{billId}/split/itemized:
     post:
       summary: Split a bill by itemized assignments
@@ -51,6 +195,109 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
 components:
   schemas:
+    CreateSplitRequest:
+      type: object
+      required:
+        - title
+        - total_amount
+      properties:
+        title:
+          type: string
+          maxLength: 120
+        description:
+          type: string
+        total_amount:
+          type: number
+          exclusiveMinimum: 0
+        asset:
+          type: string
+          default: USDC
+        category:
+          type: string
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        split_method:
+          type: string
+          enum: [equal, exact, percentage, shares, itemized]
+        participants:
+          type: array
+          items:
+            $ref: '#/components/schemas/CreateSplitParticipant'
+        privacy_mode:
+          type: string
+          enum: [participants_only, creator_and_participant, shareable_summary]
+        allow_partial_payments:
+          type: boolean
+        idempotency_key:
+          type: string
+          maxLength: 255
+    CreateSplitParticipant:
+      type: object
+      required:
+        - address
+      properties:
+        address:
+          type: string
+        amount:
+          type: number
+          nullable: true
+    InitiateSplitPaymentRequest:
+      type: object
+      required:
+        - amount
+        - asset
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+        asset:
+          type: string
+          enum: [NGN, USDC, XLM]
+        idempotency_key:
+          type: string
+          maxLength: 255
+    VerifySplitTransactionRequest:
+      type: object
+      required:
+        - sender
+        - recipient
+        - asset
+        - amount
+        - ledger_status
+      properties:
+        sender:
+          type: string
+        recipient:
+          type: string
+        asset:
+          type: string
+        amount:
+          type: integer
+        ledger_status:
+          type: string
+          enum: [success, failed, pending]
+    RequestSplitRefund:
+      type: object
+      required:
+        - amount
+        - asset
+        - reason
+        - destination_address
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+        asset:
+          type: string
+        reason:
+          type: string
+        destination_address:
+          type: string
+        idempotency_key:
+          type: string
+          maxLength: 255
     ItemizedSplitRequest:
       type: object
       required:

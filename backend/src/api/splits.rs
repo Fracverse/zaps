@@ -1,6 +1,7 @@
 use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
+    middleware,
     response::IntoResponse,
     routing::{get, patch, post},
     Json, Router,
@@ -99,6 +100,7 @@ pub struct CreateSplitRequest {
     pub participants: Option<Vec<CreateSplitParticipant>>,
     pub privacy_mode: Option<String>,
     pub allow_partial_payments: Option<bool>,
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -595,5 +597,13 @@ pub fn split_routes(pool: PgPool) -> Router {
         .route("/:id", get(get_split_by_id))
         .route("/:id/privacy", patch(update_split_privacy))
         .route("/:id/summary", get(get_split_summary))
+        .layer(middleware::from_fn_with_state(
+            pool.clone(),
+            crate::api::split_idempotency::split_idempotency,
+        ))
+        .layer(middleware::from_fn_with_state(
+            crate::api::split_rate_limit::SplitRateLimiter::from_env(),
+            crate::api::split_rate_limit::split_rate_limit,
+        ))
         .with_state(pool)
 }

@@ -1,6 +1,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, patch, post},
     Extension, Json, Router,
@@ -395,6 +396,7 @@ pub async fn get_settlement_events(
 
 pub fn split_payment_routes(pool: PgPool) -> Router {
     let state = SplitPaymentsState::new(pool);
+    let idempotency_pool = state.pool.clone();
     Router::new()
         // Static paths registered before /:id to avoid UUID parse collisions.
         .route("/search", get(search_splits))
@@ -415,5 +417,9 @@ pub fn split_payment_routes(pool: PgPool) -> Router {
         .route("/:id/settlement/events", get(get_settlement_events))
         .route("/:id/events", get(split_events::split_event_stream))
         .route("/:id/events/sync", get(split_events::sync_split_events))
+        .layer(middleware::from_fn_with_state(
+            idempotency_pool,
+            crate::api::split_idempotency::split_idempotency,
+        ))
         .with_state(state)
 }

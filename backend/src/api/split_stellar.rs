@@ -1,6 +1,7 @@
 use axum::{
     extract::{Path, State},
     http::StatusCode,
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
     Extension, Json, Router,
@@ -187,5 +188,9 @@ pub fn split_stellar_routes(pool: PgPool) -> Router {
         .route("/:id/financials", get(get_financials))
         .route("/:id/receipt", post(generate_receipt))
         .route("/:id/receipts/:receipt_id", get(get_receipt))
+        .layer(middleware::from_fn_with_state(
+            pool.clone(),
+            crate::api::split_idempotency::split_idempotency,
+        ))
         .with_state(pool)
 }
