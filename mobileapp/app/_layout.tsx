@@ -228,6 +228,10 @@ function LayoutContent() {
           name="circles/notifications"
           options={{ animation: "slide_from_right" }}
         />
+        <Stack.Screen
+          name="circles/invitations"
+          options={{ animation: "slide_from_right" }}
+        />
 
         {/* Split Payments — issues #1279, #1280, #1282 */}
         <Stack.Screen name="splits/index" options={{ animation: "fade" }} />

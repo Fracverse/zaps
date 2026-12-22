@@ -372,6 +372,25 @@ function CirclePreviewScreen() {
 
             <TouchableOpacity
               accessibilityRole="button"
+              accessibilityLabel="View circle members"
+              onPress={() =>
+                router.push(
+                  `/circles/${encodeURIComponent(circleId)}/members`
+                )
+              }
+              style={styles.actionButton}
+            >
+              <Ionicons
+                name="people-outline"
+                size={20}
+                color={COLORS.primary}
+                accessibilityHidden={true}
+              />
+              <Text style={styles.actionButtonText}>Members</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              accessibilityRole="button"
               accessibilityLabel="Contribute to circle"
               onPress={() =>
                 router.push({
@@ -448,6 +467,27 @@ function CirclePreviewScreen() {
               />
               <Text style={styles.actionButtonText}>Payouts</Text>
             </TouchableOpacity>
+
+            {(circle.role === "ADMIN" || circle.role === "MODERATOR") && (
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Invite members"
+                onPress={() =>
+                  router.push(
+                    `/circles/${encodeURIComponent(circleId)}/invite`
+                  )
+                }
+                style={styles.actionButton}
+              >
+                <Ionicons
+                  name="mail-outline"
+                  size={20}
+                  color={COLORS.primary}
+                  accessibilityHidden={true}
+                />
+                <Text style={styles.actionButtonText}>Invite</Text>
+              </TouchableOpacity>
+            )}
 
             {circle.role === "ADMIN" && (
               <>

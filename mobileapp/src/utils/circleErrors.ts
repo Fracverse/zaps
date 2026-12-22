@@ -59,6 +59,16 @@ const KNOWN_CODE_MESSAGES: Record<string, string> = {
   share_link_expired: "This link has expired. Ask for a new one.",
   denied_expired: "This request has expired.",
   insufficient_permission: "You don't have permission to do this.",
+  invalid_invitee:
+    "That user can't be invited. Check the details and try again.",
+  invitee_required: "Choose a user to invite.",
+  cannot_invite_self: "You can't invite yourself to your own circle.",
+  invitation_revoked: "This invitation was withdrawn by the circle.",
+  invitation_exhausted: "This invitation link has reached its limit.",
+  invitation_already_accepted: "This invitation has already been accepted.",
+  invitation_already_declined: "This invitation was already declined.",
+  not_invitation_recipient: "This invitation was sent to a different user.",
+  invitation_not_found: "This invitation could not be found.",
 };
 
 const NETWORK_MESSAGE =

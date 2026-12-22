@@ -53,6 +53,24 @@ export default function CircleLayout() {
         }}
       />
       <Stack.Screen
+        name="members"
+        options={{
+          title: "Members",
+        }}
+      />
+      <Stack.Screen
+        name="members/[address]"
+        options={{
+          title: "Member Profile",
+        }}
+      />
+      <Stack.Screen
+        name="invite"
+        options={{
+          title: "Invite Members",
+        }}
+      />
+      <Stack.Screen
         name="payout-request"
         options={{
           title: "Request Payout",
