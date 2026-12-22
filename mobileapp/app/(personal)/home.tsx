@@ -2880,6 +2880,11 @@ const styles = StyleSheet.create({
   },
   feedHeader: {
     flexDirection: "row",
+    alignItems: "flex-start",
+    marginBottom: 12,
+  },
+  avatarStack: {
+    flexDirection: "row",
     alignItems: "center",
     marginBottom: 12,
   },
