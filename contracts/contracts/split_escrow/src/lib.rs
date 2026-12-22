@@ -3,6 +3,9 @@
 
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, token, Address, Env, Symbol};
 
+#[cfg(test)]
+mod test;
+
 const TTL_THRESHOLD: u32 = 120_960;
 const TTL_EXTEND_TO: u32 = 518_400;
 pub const ASSET_DECIMALS: u32 = 7;

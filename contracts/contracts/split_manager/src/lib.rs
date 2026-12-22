@@ -10,6 +10,7 @@ use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, token, Address, BytesN, Env, Map, Symbol,
     Vec,
 };
+use zaps_split_escrow::SplitEscrowContractClient;
 
 #[cfg(test)]
 mod test;
@@ -58,6 +59,11 @@ pub enum Error {
     AlreadyApproved = 18,
     ApprovalRequired = 19,
     InvalidApprovalThreshold = 20,
+    InvalidTransition = 21,
+    SplitNotActive = 22,
+    DeadlinePassed = 23,
+    Overflow = 24,
+    TransferFailed = 25,
 }
 
 #[contracttype]
@@ -209,6 +215,7 @@ pub struct SettlementSummary {
 #[derive(Clone)]
 enum DataKey {
     Admin,
+    Escrow,
     SplitCount,
     Asset(Address),
     Split(u64),
@@ -223,6 +230,9 @@ enum DataKey {
     Approval(u64, Symbol, Address),
     ApprovalCount(u64, Symbol),
     ApprovalThreshold(u64, Symbol),
+    StatusHistory(u64),
+    ContributionCount,
+    Contribution(u64),
 }
 
 #[contract]
@@ -271,6 +281,18 @@ impl SplitManagerContract {
         Ok(())
     }
 
+    /// Configure the escrow that will custody all splits created by this manager.
+    /// The escrow must already be initialized with this contract as its manager.
+    pub fn set_escrow(env: Env, escrow: Address) -> Result<(), Error> {
+        require_admin(&env)?;
+        if env.storage().instance().has(&DataKey::Escrow) {
+            return Err(Error::InvalidStatus);
+        }
+        env.storage().instance().set(&DataKey::Escrow, &escrow);
+        extend_instance(&env);
+        Ok(())
+    }
+
     // ── Split creation ────────────────────────────────────────────────────
 
     /// Register a split and return its id. Requires the creator's
@@ -306,6 +328,11 @@ impl SplitManagerContract {
         };
         init_split(&env, &split, &allocations)?;
 
+        if let Some(escrow) = env.storage().instance().get::<_, Address>(&DataKey::Escrow) {
+            SplitEscrowContractClient::new(&env, &escrow)
+                .create_escrow(&id, &split.asset, &creator);
+        }
+
         // A split with a concrete participant list is immediately ready to accept
         // contributions. Keep the initial Created state in history for indexing.
         transition(&env, id, SplitStatus::Active, &creator)?;
@@ -319,57 +346,17 @@ impl SplitManagerContract {
         Ok(id)
     }
 
-    /// Record a contribution for a listed participant. The caller must be
-    /// the participant; no relayer can spend another user's allocation.
-    pub fn contribute(env: Env, split_id: u64, payer: Address, amount: i128) -> Result<(), Error> {
-        payer.require_auth();
-        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
-        if split.status != SplitStatus::Active || amount <= 0 {
-            return Err(Error::InvalidContribution);
-        }
-        if split.deadline.map(|deadline| env.ledger().timestamp() > deadline).unwrap_or(false) {
-            return Err(Error::InvalidStatus);
-        }
-        let allocation = Self::get_allocation(env.clone(), split_id, payer.clone())?;
-        let paid = read::<i128>(&env, &DataKey::Paid(split_id, payer.clone())).unwrap_or(0);
-        let remaining = allocation.checked_sub(paid).ok_or(Error::InvalidContribution)?;
-        if amount > remaining { return Err(Error::InvalidContribution); }
-        let new_paid = paid.checked_add(amount).ok_or(Error::InvalidContribution)?;
-        let collected = split.collected.checked_add(amount).ok_or(Error::InvalidContribution)?;
-        put(&env, &DataKey::Paid(split_id, payer.clone()), &new_paid);
-        put(&env, &DataKey::Collected(split_id), &collected);
-        split.collected = collected;
-        if collected == split.total_amount { split.status = SplitStatus::Funded; }
-        put(&env, &DataKey::Split(split_id), &split);
-        let event = if split.status == SplitStatus::Funded { "EscrowFunded" } else { "PartialContributionMade" };
-        env.events().publish((Symbol::new(&env, "ContributionMade"), split_id, payer.clone()), amount);
-        env.events().publish((Symbol::new(&env, event), split_id, payer), amount);
-        if split.status == SplitStatus::Funded {
-            env.events().publish((Symbol::new(&env, "SplitCompleted"), split_id), split.total_amount);
-        }
-        Ok(())
-    }
-
     /// Cancel an open split. Only its creator may cancel it.
-    pub fn cancel(env: Env, split_id: u64, creator: Address) -> Result<(), Error> {
-        creator.require_auth();
-        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
-        if split.creator != creator || !matches!(split.status, SplitStatus::Active | SplitStatus::Funded) {
-            return Err(Error::Unauthorized);
-        }
-        split.status = SplitStatus::Cancelled;
-        put(&env, &DataKey::Split(split_id), &split);
-        env.events().publish((Symbol::new(&env, "SplitCancelled"), split_id, creator), ());
-        Ok(())
-    }
-
     /// Mark a funded split as settled. The creator authorizes release of the
     /// escrow; the escrow contract must independently enforce custody rules.
     pub fn release(env: Env, split_id: u64, creator: Address) -> Result<(), Error> {
         creator.require_auth();
         let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
-        if split.creator != creator || split.status != SplitStatus::Funded { return Err(Error::Unauthorized); }
-        split.status = SplitStatus::Settled;
+        if split.creator != creator || split.status != SplitStatus::FullyFunded { return Err(Error::Unauthorized); }
+        if let Some(escrow) = env.storage().instance().get::<_, Address>(&DataKey::Escrow) {
+            SplitEscrowContractClient::new(&env, &escrow).claim(&split_id, &creator);
+        }
+        split.status = SplitStatus::Completed;
         put(&env, &DataKey::Split(split_id), &split);
         env.events().publish((Symbol::new(&env, "FundsReleased"), split_id, creator.clone()), split.total_amount);
         env.events().publish((Symbol::new(&env, "SettlementCompleted"), split_id, creator), split.total_amount);
@@ -382,7 +369,7 @@ impl SplitManagerContract {
         creator.require_auth();
         let split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
         if split.creator != creator || required > split.participant_count { return Err(Error::InvalidApprovalThreshold); }
-        put(&env, &DataKey::ApprovalThreshold(split_id, operation), &required);
+        put(&env, &DataKey::ApprovalThreshold(split_id, operation.clone()), &required);
         env.events().publish((Symbol::new(&env, "ApprovalConfigured"), split_id, operation), required);
         Ok(())
     }
@@ -401,7 +388,7 @@ impl SplitManagerContract {
         let count_key = DataKey::ApprovalCount(split_id, operation.clone());
         let approvals = read::<u32>(&env, &count_key).unwrap_or(0) + 1;
         put(&env, &count_key, &approvals);
-        env.events().publish((Symbol::new(&env, "ApprovalReceived"), split_id, operation, approver), approvals);
+        env.events().publish((Symbol::new(&env, "ApprovalReceived"), split_id, operation.clone(), approver), approvals);
         Ok(ApprovalProgress { split_id, operation, approvals, required })
     }
 
@@ -430,20 +417,6 @@ impl SplitManagerContract {
         Ok(())
     }
 
-    /// Transition an incomplete split to Expired after its deadline. This is
-    /// deliberately permissionless so a contract cannot depend on a keeper.
-    pub fn expire(env: Env, split_id: u64) -> Result<(), Error> {
-        let mut split = read::<Split>(&env, &DataKey::Split(split_id)).ok_or(Error::SplitNotFound)?;
-        let deadline = split.deadline.ok_or(Error::InvalidDeadline)?;
-        if env.ledger().timestamp() <= deadline || split.status != SplitStatus::Active {
-            return Err(Error::InvalidStatus);
-        }
-        split.status = SplitStatus::Expired;
-        put(&env, &DataKey::Split(split_id), &split);
-        env.events().publish((Symbol::new(&env, "SplitExpired"), split_id), deadline);
-        Ok(())
-    }
-
     /// Mark a participant's contribution as refunded. The escrow contract
     /// performs the actual transfer and enforces that the manager authorized it.
     pub fn refund(env: Env, split_id: u64, payer: Address) -> Result<i128, Error> {
@@ -455,13 +428,15 @@ impl SplitManagerContract {
         if amount <= 0 || env.storage().persistent().has(&DataKey::Refunded(split_id, payer.clone())) {
             return Err(Error::AlreadyRefunded);
         }
+        if let Some(escrow) = env.storage().instance().get::<_, Address>(&DataKey::Escrow) {
+            let refunded = SplitEscrowContractClient::new(&env, &escrow).refund(&split_id, &payer);
+            if refunded != amount {
+                return Err(Error::InvalidContribution);
+            }
+        }
         put(&env, &DataKey::Refunded(split_id, payer.clone()), &true);
         env.events().publish((Symbol::new(&env, "RefundExecuted"), split_id, payer), amount);
         Ok(amount)
-    }
-
-    pub fn paid(env: Env, split_id: u64, payer: Address) -> i128 {
-        read::<i128>(&env, &DataKey::Paid(split_id, payer)).unwrap_or(0)
     }
 
     // ── Queries ───────────────────────────────────────────────────────────
@@ -477,7 +452,7 @@ impl SplitManagerContract {
         if split.creator != creator { return Err(Error::Unauthorized); }
         creator.require_auth();
         match split.status {
-            SplitStatus::Active | SplitStatus::Funded => {}
+            SplitStatus::Active | SplitStatus::PartiallyPaid | SplitStatus::FullyFunded => {}
             _ => return Err(Error::InvalidStatus),
         }
         split.status = SplitStatus::Cancelled;
@@ -593,7 +568,7 @@ impl SplitManagerContract {
     /// Record a verified participant contribution. Token movement is delegated
     /// to the escrow contract; this method is the manager's accounting source
     /// of truth and can be called only by the payer.
-    pub fn record_contribution(
+    fn record_contribution(
         env: Env,
         split_id: u64,
         payer: Address,
@@ -610,11 +585,28 @@ impl SplitManagerContract {
             return Err(Error::InvalidAmount);
         }
         payer.require_auth();
+        if let Some(escrow) = env.storage().instance().get::<_, Address>(&DataKey::Escrow) {
+            SplitEscrowContractClient::new(&env, &escrow).deposit(&split_id, &payer, &amount);
+        } else {
+            let token_client = token::Client::new(&env, &split.asset);
+            match token_client.try_transfer(&payer, &env.current_contract_address(), &amount) {
+                Ok(Ok(())) => {}
+                _ => return Err(Error::TransferFailed),
+            }
+        }
         let key = DataKey::Paid(split_id, payer.clone());
         let previous: i128 = read(&env, &key).unwrap_or(0);
+        let allocation = Self::get_allocation(env.clone(), split_id, payer.clone())?;
+        let remaining = allocation.checked_sub(previous).ok_or(Error::InvalidContribution)?;
+        if amount > remaining {
+            return Err(Error::InvalidContribution);
+        }
         let paid = previous.checked_add(amount).ok_or(Error::InvalidAmount)?;
         let collected: i128 = read(&env, &DataKey::Collected(split_id)).unwrap_or(0);
         let next_collected = collected.checked_add(amount).ok_or(Error::InvalidAmount)?;
+        if next_collected > split.total_amount {
+            return Err(Error::InvalidContribution);
+        }
         put(&env, &key, &paid);
         put(&env, &DataKey::Collected(split_id), &next_collected);
         let next = if next_collected >= split.total_amount {
@@ -649,6 +641,9 @@ impl SplitManagerContract {
         let summary = calculate(&env, split_id)?;
         if !summary.complete || split.status != SplitStatus::FullyFunded {
             return Err(Error::InvalidTransition);
+        }
+        if let Some(escrow) = env.storage().instance().get::<_, Address>(&DataKey::Escrow) {
+            SplitEscrowContractClient::new(&env, &escrow).claim(&split_id, &split.creator);
         }
         transition(&env, split_id, SplitStatus::Completed, &split.creator)?;
         env.events().publish((Symbol::new(&env, "settlement_completed"), split_id), summary.clone());
@@ -707,81 +702,7 @@ impl SplitManagerContract {
         payer: Address,
         amount: i128,
     ) -> Result<(), Error> {
-        payer.require_auth();
-        let mut split = Self::get_split(env.clone(), split_id)?;
-        if split.status != SplitStatus::Active {
-            return Err(Error::SplitNotActive);
-        }
-        if let Some(deadline) = split.deadline {
-            if env.ledger().timestamp() > deadline {
-                return Err(Error::DeadlinePassed);
-            }
-        }
-        if amount <= 0 {
-            return Err(Error::InvalidContribution);
-        }
-        let allocation = Self::get_allocation(env.clone(), split_id, payer.clone())?;
-        let paid: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Paid(split_id, payer.clone()))
-            .unwrap_or(0);
-        let outstanding = allocation.checked_sub(paid).ok_or(Error::Overflow)?;
-        if amount > outstanding {
-            return Err(Error::InvalidContribution);
-        }
-
-        let token_client = token::Client::new(&env, &split.asset);
-        match token_client.try_transfer(&payer, &env.current_contract_address(), &amount) {
-            Ok(Ok(())) => {}
-            _ => return Err(Error::TransferFailed),
-        }
-        let new_paid = paid.checked_add(amount).ok_or(Error::Overflow)?;
-        env.storage()
-            .persistent()
-            .set(&DataKey::Paid(split_id, payer.clone()), &new_paid);
-        let collected: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Collected(split_id))
-            .unwrap_or(0);
-        let new_collected = collected.checked_add(amount).ok_or(Error::Overflow)?;
-        if new_collected > split.total_amount {
-            return Err(Error::InvalidContribution);
-        }
-        env.storage()
-            .persistent()
-            .set(&DataKey::Collected(split_id), &new_collected);
-        if new_collected == split.total_amount {
-            split.status = SplitStatus::Funded;
-            env.storage()
-                .persistent()
-                .set(&DataKey::Split(split_id), &split);
-        }
-        let id = env
-            .storage()
-            .instance()
-            .get(&DataKey::ContributionCount)
-            .unwrap_or(0u64)
-            .checked_add(1)
-            .ok_or(Error::Overflow)?;
-        let record = ContributionRecord {
-            id,
-            split_id,
-            contributor: payer.clone(),
-            asset: split.asset.clone(),
-            amount,
-            timestamp: env.ledger().timestamp(),
-            ledger: env.ledger().sequence(),
-        };
-        env.storage()
-            .persistent()
-            .set(&DataKey::Contribution(id), &record);
-        env.storage().instance().set(&DataKey::ContributionCount, &id);
-        env.events().publish(
-            (Symbol::new(&env, "contribution_made"), split_id, payer),
-            record,
-        );
+        Self::record_contribution(env, split_id, payer, amount)?;
         Ok(())
     }
 
@@ -861,7 +782,7 @@ fn validate(env: &Env, params: &SplitParams) -> Result<Vec<Allocation>, Error> {
         SplitMethod::Custom | SplitMethod::Itemized => params.amounts.clone(),
     };
     if amounts.len() != count {
-        return Err(Error::InvalidTransition);
+        return Err(Error::InvalidAllocation);
     }
 
     let mut allocated: i128 = 0;

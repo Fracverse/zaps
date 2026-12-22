@@ -9,6 +9,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 soroban-sdk = "20.0.0"
+zaps-split-escrow = { path = "../split_escrow" }
 
 [dev-dependencies]
 soroban-sdk = { version = "20.0.0", features = ["testutils"] }
+zaps-split-escrow = { path = "../split_escrow", features = ["testutils"] }
