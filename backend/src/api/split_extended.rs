@@ -1,6 +1,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, patch, post},
     Extension, Json, Router,
@@ -229,6 +230,10 @@ pub fn split_extended_routes(pool: PgPool) -> Router {
         // Refunds
         .route("/:id/shares/:share_id/refund", post(request_refund))
         .route("/:id/refunds", get(list_refunds))
+        .layer(middleware::from_fn_with_state(
+            pool.clone(),
+            crate::api::split_idempotency::split_idempotency,
+        ))
         .with_state(pool.clone())
 }
 

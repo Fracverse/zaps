@@ -95,7 +95,20 @@ pub async fn verify_stellar_tx(
 
     // Idempotency: already processed.
     if row.status == "confirmed" || row.status == "failed" {
-        return Err(VerificationError::AlreadyVerified);
+        let existing = sqlx::query_as::<_, VerificationRecord>(
+            r#"
+            SELECT * FROM split_verification_records
+            WHERE split_id = $1 AND tx_hash = $2
+            ORDER BY created_at DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(split_id)
+        .bind(tx_hash)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return existing.ok_or(VerificationError::AlreadyVerified);
     }
 
     // Check for ledger failure.

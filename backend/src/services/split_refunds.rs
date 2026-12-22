@@ -228,6 +228,14 @@ pub async fn update_refund_status(
     .await?
     .ok_or(RefundError::SplitNotFound)?;
 
+    if refund.status == input.status
+        && refund.stellar_tx_hash.as_deref() == input.stellar_tx_hash.as_deref()
+        && refund.failure_reason.as_deref() == input.failure_reason.as_deref()
+    {
+        tx.commit().await?;
+        return Ok(refund);
+    }
+
     // Only the split creator may update status.
     let is_creator: bool = sqlx::query_scalar!(
         "SELECT EXISTS(SELECT 1 FROM split_payments WHERE id = $1 AND creator_id = $2)",

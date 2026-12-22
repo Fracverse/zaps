@@ -501,6 +501,8 @@ async fn main() {
 
     // #1224: Expire old circle idempotency records.
     api::circle_idempotency::spawn_cleanup(pool.clone());
+    api::split_idempotency::spawn_cleanup(pool.clone());
+    services::split_reconciliation::spawn(pool.clone());
 
     // #1219: Hourly circle contribution reminder scheduler.
     let reminder_pool = pool.clone();
